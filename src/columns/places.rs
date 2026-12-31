@@ -105,6 +105,12 @@ impl PageUnits {
     pub(crate) const fn in_one(self) -> i32 {
         10_i32.pow(self.places())
     }
+
+    /// What an edge counts as a number with all its decimal places.
+    pub(crate) fn text(self, count: i32) -> String {
+        let (one, places) = (self.in_one(), self.places() as usize);
+        format!("{}.{:0places$}", count / one, count % one)
+    }
 }
 
 /// Where on a page a record is.
@@ -130,9 +136,7 @@ impl Region {
 
     /// An edge as a number with all its decimal places.
     pub(crate) fn edge_text(&self, edge: usize) -> String {
-        let (count, one) = (self.edges[edge], self.units.in_one());
-        let places = self.units.places() as usize;
-        format!("{}.{:0places$}", count / one, count % one)
+        self.units.text(self.edges[edge])
     }
 }
 

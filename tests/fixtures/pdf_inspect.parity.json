@@ -1,0 +1,766 @@
+[
+  {
+    "contents": {
+      "adapter": "pdf",
+      "files": 1,
+      "pages": {
+        "content": {
+          "native_text": 1,
+          "native_text_and_images": 1,
+          "neither": 1,
+          "only_images": 1
+        },
+        "count": 4,
+        "groups": [
+          {
+            "content": "native_text",
+            "file": 1,
+            "first": 1,
+            "height_pt": "792.00",
+            "invisible_text": false,
+            "last": 1,
+            "rotation": 0,
+            "width_pt": "612.00"
+          },
+          {
+            "content": "native_text_and_images",
+            "file": 1,
+            "first": 2,
+            "height_pt": "500.00",
+            "invisible_text": false,
+            "last": 2,
+            "rotation": 90,
+            "width_pt": "692.00"
+          },
+          {
+            "content": "only_images",
+            "file": 1,
+            "first": 3,
+            "height_pt": "792.00",
+            "invisible_text": true,
+            "last": 3,
+            "rotation": 0,
+            "width_pt": "612.00"
+          },
+          {
+            "content": "neither",
+            "file": 1,
+            "first": 4,
+            "height_pt": "792.00",
+            "invisible_text": false,
+            "last": 4,
+            "rotation": 0,
+            "width_pt": "612.00"
+          }
+        ],
+        "invisible_text": 1
+      },
+      "tables": [
+        {
+          "columns": [
+            {
+              "blank": 0,
+              "distinct": 1,
+              "name": "file",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "page",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "block_id",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "line_id",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "word_id",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 5,
+              "name": "text",
+              "reads_as": [
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "x0",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "y0",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 5,
+              "name": "x1",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "y1",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 6,
+              "distinct": 0,
+              "name": "confidence",
+              "reads_as": []
+            },
+            {
+              "blank": 0,
+              "distinct": 1,
+              "name": "origin",
+              "reads_as": [
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "key": {
+            "blank": 0,
+            "columns": [
+              "page",
+              "word_id"
+            ],
+            "places": [],
+            "repeated": 0,
+            "unique": true
+          },
+          "notes": [
+            {
+              "code": "PAGES_NOT_READ",
+              "message": "1 page without visible text: only images, or text that is not to be seen",
+              "places": [
+                "page:3"
+              ],
+              "remediation": "A recipe reads only the visible text that the file itself has. For the text of a scan, use a file in which it was recognized and is shown."
+            }
+          ],
+          "rows": 6
+        }
+      ]
+    },
+    "diagnostic_values": false,
+    "files": [
+      "pdf_inspect.pdf"
+    ],
+    "key": [
+      "page",
+      "word_id"
+    ],
+    "mode": "words"
+  },
+  {
+    "contents": {
+      "adapter": "pdf",
+      "files": 1,
+      "pages": {
+        "content": {
+          "native_text": 1,
+          "native_text_and_images": 1,
+          "neither": 1,
+          "only_images": 1
+        },
+        "count": 4,
+        "groups": [
+          {
+            "content": "native_text",
+            "file": 1,
+            "first": 1,
+            "height_pt": "792.00",
+            "invisible_text": false,
+            "last": 1,
+            "rotation": 0,
+            "width_pt": "612.00"
+          },
+          {
+            "content": "native_text_and_images",
+            "file": 1,
+            "first": 2,
+            "height_pt": "500.00",
+            "invisible_text": false,
+            "last": 2,
+            "rotation": 90,
+            "width_pt": "692.00"
+          },
+          {
+            "content": "only_images",
+            "file": 1,
+            "first": 3,
+            "height_pt": "792.00",
+            "invisible_text": true,
+            "last": 3,
+            "rotation": 0,
+            "width_pt": "612.00"
+          },
+          {
+            "content": "neither",
+            "file": 1,
+            "first": 4,
+            "height_pt": "792.00",
+            "invisible_text": false,
+            "last": 4,
+            "rotation": 0,
+            "width_pt": "612.00"
+          }
+        ],
+        "invisible_text": 1
+      },
+      "tables": [
+        {
+          "columns": [
+            {
+              "blank": 0,
+              "distinct": 1,
+              "name": "file",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "1"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "page",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "1",
+                "2"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "block_id",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "1",
+                "2"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "line_id",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "1",
+                "2"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "text",
+              "reads_as": [
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "Invoice INV-7",
+                "Freight 12.50",
+                "Freight"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "x0",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "72.00",
+                "289.52"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "y0",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "63.38",
+                "91.38",
+                "72.00"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 3,
+              "name": "x1",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "144.02",
+                "142.70",
+                "300.62"
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "y1",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "74.48",
+                "102.48",
+                "109.34"
+              ]
+            },
+            {
+              "blank": 4,
+              "distinct": 0,
+              "name": "confidence",
+              "reads_as": [],
+              "samples": []
+            },
+            {
+              "blank": 0,
+              "distinct": 1,
+              "name": "origin",
+              "reads_as": [
+                {
+                  "type": "string"
+                }
+              ],
+              "samples": [
+                "native"
+              ]
+            }
+          ],
+          "key": {
+            "blank": 0,
+            "columns": [
+              "text"
+            ],
+            "places": [],
+            "repeated": 0,
+            "unique": true
+          },
+          "notes": [
+            {
+              "code": "PAGES_NOT_READ",
+              "message": "1 page without visible text: only images, or text that is not to be seen",
+              "places": [
+                "page:3"
+              ],
+              "remediation": "A recipe reads only the visible text that the file itself has. For the text of a scan, use a file in which it was recognized and is shown."
+            }
+          ],
+          "rows": 4
+        }
+      ]
+    },
+    "diagnostic_values": true,
+    "files": [
+      "pdf_inspect.pdf"
+    ],
+    "key": [
+      "text"
+    ],
+    "mode": "lines"
+  },
+  {
+    "contents": {
+      "adapter": "pdf",
+      "files": 2,
+      "pages": {
+        "content": {
+          "native_text": 3,
+          "native_text_and_images": 1,
+          "neither": 1,
+          "only_images": 1
+        },
+        "count": 6,
+        "groups": [
+          {
+            "content": "native_text",
+            "file": 1,
+            "first": 1,
+            "height_pt": "792.00",
+            "invisible_text": false,
+            "last": 1,
+            "rotation": 0,
+            "width_pt": "612.00"
+          },
+          {
+            "content": "native_text_and_images",
+            "file": 1,
+            "first": 2,
+            "height_pt": "500.00",
+            "invisible_text": false,
+            "last": 2,
+            "rotation": 90,
+            "width_pt": "692.00"
+          },
+          {
+            "content": "only_images",
+            "file": 1,
+            "first": 3,
+            "height_pt": "792.00",
+            "invisible_text": true,
+            "last": 3,
+            "rotation": 0,
+            "width_pt": "612.00"
+          },
+          {
+            "content": "neither",
+            "file": 1,
+            "first": 4,
+            "height_pt": "792.00",
+            "invisible_text": false,
+            "last": 4,
+            "rotation": 0,
+            "width_pt": "612.00"
+          },
+          {
+            "content": "native_text",
+            "file": 2,
+            "first": 1,
+            "height_pt": "792.00",
+            "invisible_text": false,
+            "last": 2,
+            "rotation": 0,
+            "width_pt": "612.00"
+          }
+        ],
+        "invisible_text": 1
+      },
+      "tables": [
+        {
+          "columns": [
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "file",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "page",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "block_id",
+              "reads_as": [
+                {
+                  "type": "int64"
+                },
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "text",
+              "reads_as": [
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 2,
+              "name": "x0",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 3,
+              "name": "y0",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 4,
+              "name": "x1",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 0,
+              "distinct": 3,
+              "name": "y1",
+              "reads_as": [
+                {
+                  "type": "decimal"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "blank": 6,
+              "distinct": 0,
+              "name": "confidence",
+              "reads_as": []
+            },
+            {
+              "blank": 0,
+              "distinct": 1,
+              "name": "origin",
+              "reads_as": [
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "key": {
+            "blank": 0,
+            "columns": [
+              "page",
+              "block_id"
+            ],
+            "places": [
+              "file:2 page:1 block:1",
+              "file:2 page:1 block:2",
+              "file:2 page:2 block:1"
+            ],
+            "repeated": 3,
+            "unique": false
+          },
+          "notes": [
+            {
+              "code": "PAGES_NOT_READ",
+              "message": "1 page without visible text: only images, or text that is not to be seen",
+              "places": [
+                "file:1 page:3"
+              ],
+              "remediation": "A recipe reads only the visible text that the file itself has. For the text of a scan, use a file in which it was recognized and is shown."
+            }
+          ],
+          "rows": 6
+        }
+      ]
+    },
+    "diagnostic_values": false,
+    "files": [
+      "pdf_inspect.pdf",
+      "pdf_words.pdf"
+    ],
+    "key": [
+      "page",
+      "block_id"
+    ],
+    "mode": "blocks"
+  }
+]

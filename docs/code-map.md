@@ -108,7 +108,8 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   All three unpack streams with `pdf/unpacked.rs`, which has a limit.
   `pdf/frame.rs` says where a page shows its content and turns places into the edges of a record,
   `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how tall their text is,
-  and `pdf/words.rs` puts them together into words, lines and blocks. All are compiled only with
+  and `pdf/words.rs` puts them together into words, lines and blocks. `pdf/look.rs` goes through a
+  file for `inspect`, in place of `pdf.rs`. All are compiled only with
   the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
@@ -264,7 +265,7 @@ the finished directory into place in one step.
 | `names.rs` | `names!`, which declares an enum with the word each value is written as |
 | `pipeline.rs` | A run that is prepared now and started later |
 | `adapters/bindings.rs`, `schemas.rs` | What a binding says, and comparing a file's columns with the recipe |
-| `adapters/contents.rs`, `contents_table.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and trying every type and format on a column |
+| `adapters/contents.rs`, `contents_table.rs`, `contents_pages.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and what the pages of a PDF are, and trying every type and format on a column |
 | `adapters/cloud_auth.rs`, `cloud_store.rs` | Remote allowlists, credentials, ordered prefix expansion, and bounded cloud object reads |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_place.rs`, `xlsx_values.rs` | Checking a workbook, its settings, which cells it reads, and their values |
@@ -319,11 +320,11 @@ may write other bytes. The comment at its top says how to see a difference and h
 result.
 `tests/pdf.rs`, `tests/pdf_files.rs`, for several files and several sources of one file,
 `tests/pdf_hostile.rs`, for files that are damaged, encrypted or made to take too much,
-`tests/pdf_modes.rs`, for lines and blocks, and `tests/pdf_pages.rs`, for the places on turned and
+`tests/pdf_inspect.rs`, for what `inspect` says of a file, `tests/pdf_modes.rs`, for lines and blocks, and `tests/pdf_pages.rs`, for the places on turned and
 cropped pages, need the `pdf` feature. They make their files with `tests/support/pdf.rs` and
 `tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
-says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf`, which `tests/python_pdf.py` and
-`bindings/node/test/pdf.test.js` read too.
+says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf` and `pdf_inspect.pdf`, which
+`tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.

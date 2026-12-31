@@ -75,6 +75,37 @@ class FieldLocation(TypedDict):
     """From 0 to 1. Only for text that was recognized."""
 
 
+type PageContent = Literal["native_text", "native_text_and_images", "only_images", "neither"]
+
+
+class PageGroup(TypedDict):
+    """Pages of one PDF that follow each other and are alike, in what ``inspect`` says."""
+    file: int
+    """The number of the file in the source, from 1."""
+    first: int
+    last: int
+    """The numbers of the first and last page in the file, from 1."""
+    width_pt: str
+    height_pt: str
+    """The size of the visible area as it is read, in points, whatever ``units`` the binding has."""
+    rotation: Literal[0, 90, 180, 270]
+    """By how many degrees the page is turned clockwise to be read."""
+    content: PageContent
+    invisible_text: bool
+    """Whether it has text that is not to be seen, such as what a scanner recognized. It is not
+    read."""
+
+
+class PdfPages(TypedDict):
+    """The pages of all files of a PDF source, in ``pages`` of what ``inspect`` says."""
+    count: int
+    content: dict[PageContent, int]
+    """How many pages there are of each kind that there is."""
+    invisible_text: int
+    groups: list[PageGroup]
+    """The first 10,000. All pages are counted."""
+
+
 type FieldLocations = dict[str, list[FieldLocation]]
 
 

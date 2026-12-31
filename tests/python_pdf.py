@@ -12,6 +12,7 @@ import iresiphi as rsp
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 PDF = FIXTURES / 'pdf_words.pdf'
 GOLDEN = json.loads((FIXTURES / 'pdf_words.parity.json').read_text(encoding='utf-8'))
+INSPECTED = json.loads((FIXTURES / 'pdf_inspect.parity.json').read_text(encoding='utf-8'))
 KINDS = {'int64': int, 'decimal': Decimal, 'string': str}
 
 
@@ -123,6 +124,13 @@ class Pdf(unittest.TestCase):
             file = Path(directory).resolve() / 'cut_off.pdf'
             file.write_bytes(PDF.read_bytes()[:GOLDEN['cut_off_at']])
             self.assertEqual(self.failure(rsp.pdf(file, mode='words', ocr='never')), GOLDEN['errors']['cut_off'])
+
+    def test_inspect_says_what_rust_and_node_say(self):
+        for asked in INSPECTED:
+            files = [FIXTURES / name for name in asked['files']]
+            policy = rsp.policy(diagnostic_values=asked['diagnostic_values'])
+            contents = rsp.inspect(rsp.pdf(files, mode=asked['mode'], ocr='never'), key=asked['key'], policy=policy)
+            self.assertEqual(contents, asked['contents'])
 
     def test_a_limit_can_be_set(self):
         for limit in ('pdf_pages', 'pdf_stream_bytes', 'pdf_tokens'):

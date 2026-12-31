@@ -92,7 +92,7 @@ pub(super) fn in_order(glyphs: Vec<Glyph>) -> Result<Vec<Word>> {
 }
 
 /// Whether nothing is to be seen where a glyph with this text is.
-fn is_blank(text: &str) -> bool {
+pub(super) fn is_blank(text: &str) -> bool {
     text.chars()
         .all(|char| char.is_whitespace() || char.is_control())
 }

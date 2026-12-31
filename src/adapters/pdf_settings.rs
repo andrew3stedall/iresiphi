@@ -40,6 +40,12 @@ impl PdfMode {
             Self::Blocks => !matches!(column, PdfColumn::Word | PdfColumn::Line),
         }
     }
+
+    /// The columns of a record, with their names.
+    pub(super) fn columns(self) -> impl Iterator<Item = (&'static str, PdfColumn)> {
+        let all = PDF_COLUMNS.into_iter();
+        all.filter(move |(_, column)| self.has(*column))
+    }
 }
 
 names! {
@@ -183,12 +189,11 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
 /// The column that each field of `source` reads, when each record is one of `mode`.
 pub(super) fn pdf_columns(source: &Source, mode: PdfMode) -> Result<Vec<PdfColumn>> {
     let fields = source.projection.fields.iter();
-    let of_mode = || PDF_COLUMNS.iter().filter(|(_, column)| mode.has(*column));
     let columns = fields.map(|(name, field)| {
         let path = column(Adapter::Pdf, field);
-        let known = of_mode().find(|(known, _)| *known == path);
-        known.map(|(_, column)| *column).ok_or_else(|| {
-            let known: Vec<_> = of_mode().map(|(known, _)| *known).collect();
+        let known = mode.columns().find(|(known, _)| *known == path);
+        known.map(|(_, column)| column).ok_or_else(|| {
+            let known: Vec<_> = mode.columns().map(|(known, _)| known).collect();
             err(
                 "INVALID_PROJECTION",
                 format!("field {name} reads {path}, which the {mode} of a PDF do not have"),

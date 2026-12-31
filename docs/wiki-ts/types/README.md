@@ -205,9 +205,32 @@ export interface TableContents {
   notes: Note[];
 }
 
+// What a page of a PDF shows. One with only_images is a scan, of which nothing is read.
+export type PageContent = 'native_text' | 'native_text_and_images' | 'only_images' | 'neither';
+
+// Pages of one file that follow each other and are alike
+export interface PageGroup {
+  file: bigint;
+  first: bigint;
+  last: bigint;
+  width_pt: string;
+  height_pt: string;
+  rotation: 0n | 90n | 180n | 270n;
+  content: PageContent;
+  invisible_text: boolean;
+}
+
+export interface PdfPages {
+  count: bigint;
+  content: {[kind in PageContent]?: bigint};
+  invisible_text: bigint;
+  groups: PageGroup[];
+}
+
 export interface Contents {
   adapter: string;
   files: bigint;
+  pages?: PdfPages; // only for PDF files
   tables: TableContents[];
 }
 ```

@@ -92,6 +92,6 @@ Complete alphabetical index of every public class, handle type, function, method
 See [Types & Document Schema](types/README.md) for definitions of:
 
 - **Scalars & Data**: `Scalar`, `Kind`, `Constant`, `Operand`, `Data`, `RecordData`, `EvidenceRecord`, `FieldLocation`, `FieldLocations`
-- **Runtime & Inspection**: `Binding`, `Bindings`, `InMemory`, `JsonInput`, `Policy`, `PolicyOptions`, `RunSettings`, `Diagnostic`, `Files`, `Formats`, `NumberFormat`, `LeaveOut`, `Unnamed`, `Contents`, `TableContents`, `ColumnContents`, `Reading`, `Note`, `StoredAs`
+- **Runtime & Inspection**: `Binding`, `Bindings`, `InMemory`, `JsonInput`, `Policy`, `PolicyOptions`, `RunSettings`, `Diagnostic`, `Files`, `Formats`, `NumberFormat`, `LeaveOut`, `Unnamed`, `Contents`, `PdfPages`, `PageGroup`, `PageContent`, `TableContents`, `ColumnContents`, `Reading`, `Note`, `StoredAs`
 - **Authoring**: `FieldOptions`, `Fields`, `Places`, `Layout`, `AnyRows`, `RowOf`, `Matching`, `MatchingPairs`, `When`, `Where`, `Average`, `PercentileOptions`, `Division`, `Columns`, `Column`, `AnyOutput`, `KeyColumns`, `WindowSpec`
 - **Document (`document.d.ts`)**: `DataType`, `TaggedValue`, `Rounding`, `RangeBounds`, `Calendar`, `TruncateUnit`, `AggregateFunction`, `OrderStatistic`, `WindowFunction`, `WindowColumn`, `Expression`, `SourceDeclaration`, `RelationshipDeclaration`, `PopulationDeclaration`, `AllocationDeclaration`, `OutputDeclaration`, `RecipeDocument`

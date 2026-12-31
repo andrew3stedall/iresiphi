@@ -3,8 +3,9 @@ use super::super::super::check_cancel;
 use super::fonts::Fonts;
 use super::frame::{Frame, snap, snap_point};
 use super::unsupported;
+use super::words::is_blank;
 use crate::model::*;
-use hayro_interpret::font::{Glyph as Drawn, GlyphRun};
+use hayro_interpret::font::{Glyph as Drawn, GlyphRun, PositionedGlyph};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use hayro_interpret::{
@@ -32,22 +33,34 @@ pub(super) struct Glyph {
     pub(super) bounds: Rect,
 }
 
-/// The glyphs of a page with this `content`, in the order they are drawn, without those beside its
-/// visible area. The page itself would unpack its content again, and keep it.
+/// What a page shows in its visible area.
+pub(super) struct Drawing {
+    /// Its glyphs in the order they are drawn.
+    pub(super) glyphs: Vec<Glyph>,
+    pub(super) has_images: bool,
+    /// Whether it has text that is not to be seen, which is in no other way read.
+    pub(super) has_invisible_text: bool,
+}
+
+/// Draw a page with this `content`, and leave out what is beside its visible area. The page itself would unpack its content again, and keep it.
 pub(super) fn of_page<'a>(
     page: &Page<'a>,
     content: &[u8],
     frame: &Frame,
     fonts: &mut Fonts<'a>,
     cancel: &AtomicBool,
-) -> Result<Vec<Glyph>> {
+) -> Result<Drawing> {
     let visible = frame.visible();
     let settings = fonts.settings.clone();
     let cache = fonts.interpreter.clone();
     let mut context = Context::new(frame.to_page, visible, &cache, page.xref(), settings);
     let mut shown = Shown {
         fonts,
-        glyphs: Vec::new(),
+        drawing: Drawing {
+            glyphs: Vec::new(),
+            has_images: false,
+            has_invisible_text: false,
+        },
         visible,
         cancel,
         error: None,
@@ -62,20 +75,49 @@ pub(super) fn of_page<'a>(
     interpret_page(page, &mut context, &mut shown);
     match shown.error {
         Some(error) => Err(error),
-        None => Ok(shown.glyphs),
+        None => Ok(shown.drawing),
     }
 }
 
-/// Takes the glyphs of a page, and nothing else that it draws.
+/// Takes the glyphs of a page, and of what else it draws only whether there is any.
 struct Shown<'f, 'a> {
     fonts: &'f mut Fonts<'a>,
-    glyphs: Vec<Glyph>,
+    drawing: Drawing,
     visible: Rect,
     cancel: &'f AtomicBool,
     error: Option<Error>,
 }
 
 impl<'a> Shown<'_, 'a> {
+    /// Whether some of `bounds` is in the visible area. What is no number is, so that it is not
+    /// left out in silence.
+    fn shows(&self, bounds: Rect) -> bool {
+        let page = self.visible;
+        !(bounds.x1 <= page.x0
+            || bounds.x0 >= page.x1
+            || bounds.y1 <= page.y0
+            || bounds.y0 >= page.y1)
+    }
+
+    /// Look whether any glyph would be on the page if it could be seen.
+    fn invisible(&mut self, run: &GlyphRun<'_, 'a>, to_page: Affine) -> Result<()> {
+        check_cancel(self.cancel)?;
+        let is_there = |drawn: &PositionedGlyph<'a>| {
+            let start = to_page * drawn.transform() * Point::ZERO;
+            // One without a known text can be a letter too.
+            let is_blank = match drawn.as_unicode() {
+                Some(BfString::Char(char)) => is_blank(char.encode_utf8(&mut [0; 4])),
+                Some(BfString::String(text)) => is_blank(&text),
+                None => false,
+            };
+            !is_blank && self.visible.contains(start)
+        };
+        if !self.drawing.has_invisible_text {
+            self.drawing.has_invisible_text = run.glyphs().iter().any(is_there);
+        }
+        Ok(())
+    }
+
     fn run(&mut self, run: &GlyphRun<'_, 'a>, to_page: Affine) -> Result<()> {
         check_cancel(self.cancel)?;
         if run.writing_mode() != WritingMode::Horizontal {
@@ -98,15 +140,11 @@ impl<'a> Shown<'_, 'a> {
             let bottom =
                 Rect::from_points(corner(0.0, metrics.descent), corner(width, metrics.descent));
             let top = Rect::from_points(corner(0.0, metrics.ascent), corner(width, metrics.ascent));
-            let (bounds, page) = (bottom.union(top), self.visible);
-            if bounds.x1 <= page.x0
-                || bounds.x0 >= page.x1
-                || bounds.y1 <= page.y0
-                || bounds.y0 >= page.y1
-            {
+            let bounds = bottom.union(top);
+            if !self.shows(bounds) {
                 continue;
             }
-            self.glyphs.push(Glyph {
+            self.drawing.glyphs.push(Glyph {
                 text: match drawn.as_unicode() {
                     Some(BfString::Char(char)) => letters(char),
                     Some(BfString::String(text)) => text.chars().map(letters).collect(),
@@ -153,11 +191,15 @@ fn unit(vector: Vec2) -> Vec2 {
 
 impl<'a> Device<'a> for Shown<'_, 'a> {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
-        // Also what only cuts out a shape comes as invisible, so neither is read.
-        if self.error.is_some() || matches!(mode, DrawMode::Invisible) {
+        if self.error.is_some() {
             return;
         }
-        self.error = self.run(run, props.transform).err();
+        let taken = match mode {
+            // Also what only cuts out a shape comes as invisible, so neither is read.
+            DrawMode::Invisible => self.invisible(run, props.transform),
+            _ => self.run(run, props.transform),
+        };
+        self.error = taken.err();
     }
 
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
@@ -171,7 +213,15 @@ impl<'a> Device<'a> for Shown<'_, 'a> {
         _: bool,
     ) {
     }
-    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        if self.drawing.has_images {
+            return;
+        }
+        // It is drawn with one unit for each of its points, which it says without being unpacked.
+        let whole = Rect::new(0.0, 0.0, image.width().into(), image.height().into());
+        let place = props.transform.transform_rect_bbox(whole);
+        self.drawing.has_images = place.is_finite() && self.shows(place);
+    }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 }

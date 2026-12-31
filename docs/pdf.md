@@ -32,7 +32,32 @@ The [Python reference](wiki/builders/runtime-bindings-policy.md#pdf) has an exam
 | `field_bboxes` (`fieldBboxes` in TypeScript) | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
 | `units` | `"points"` (default), `"normalized"` | What the edges of a record are measured in. See [Places on a page](#places-on-a-page) |
 
-Other settings and other values fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. `inspect` does not work for PDF files yet.
+Other settings and other values fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. [`inspect`](#see-what-a-file-has) reads it.
+
+## See what a file has
+
+`inspect` tells what a PDF has before there is a recipe for it. It takes the same binding as a run, and has the same limits and errors:
+
+```python
+found = rsp.inspect(rsp.pdf("invoice.pdf", mode="words", ocr="never"), key=["page", "word_id"])
+found["pages"]["content"]   # {"native_text": 3, "only_images": 1}
+found["tables"][0]["key"]["unique"]
+```
+
+The columns of the mode, the types that read them and the key are in the one table of the report, as for [other files](wiki/functions/README.md#inspect). `pages` has what the pages are:
+
+| Key | Meaning |
+| --- | --- |
+| `count` | The pages of all files |
+| `content` | How many pages there are of each kind: `native_text`, `native_text_and_images`, `only_images` or `neither`. A page with `only_images` is a scan, and no record is read of it |
+| `invisible_text` | How many pages have [text that is not to be seen](#what-is-not-read), which is skipped |
+| `groups` | The pages in order, with those that follow each other and are alike as one: `file`, the `first` and `last` page, `width_pt` and `height_pt`, `rotation`, `content` and `invisible_text` |
+
+The size is that of the [visible page](#places-on-a-page) after it is turned. It is always in points, also with `units="normalized"`. `rotation` is 0, 90, 180 or 270 degrees clockwise.
+
+When pages would give no records because they are scans or have only invisible text, the note `PAGES_NOT_READ` says how many, and where the first are. The report lists at most 10,000 groups, and the note `PAGES_NOT_LISTED` says when there are more. The totals are always those of all pages. `inspect` reads as many records as the largest of `anchor_rows`, `component_rows` and `lookup_rows` allows.
+
+Images are found without being unpacked, so one that is damaged counts too. Any image that is at least partly on the page counts, also a small logo, one that is covered, and one that a clipping path cuts off. Images in patterns, masks and the letters of a font do not count, and neither do drawings that are made of lines.
 
 ## Several files
 

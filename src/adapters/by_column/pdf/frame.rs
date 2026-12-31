@@ -107,7 +107,7 @@ impl<'a> Inherited<'a> {
 
 /// By how much a page is turned clockwise to be read.
 #[derive(Clone, Copy)]
-enum Rotation {
+pub(super) enum Rotation {
     None,
     Quarter,
     Half,
@@ -127,6 +127,15 @@ impl Rotation {
             _ => None,
         }
     }
+
+    pub(super) const fn degrees(self) -> u16 {
+        match self {
+            Self::None => 0,
+            Self::Quarter => 90,
+            Self::Half => 180,
+            Self::ThreeQuarters => 270,
+        }
+    }
 }
 
 /// The visible part of a page as a person sees it, from its top left.
@@ -134,6 +143,7 @@ impl Rotation {
 pub(super) struct Frame {
     /// From the coordinates of the content to points on the visible page.
     pub(super) to_page: Affine,
+    pub(super) rotation: Rotation,
     /// Its width and height in ticks.
     sides: [i64; 2],
 }
@@ -184,6 +194,7 @@ impl Frame {
         }
         Ok(Self {
             to_page: Affine::new(coefficients.map(|each| each * unit)),
+            rotation,
             sides,
         })
     }
@@ -192,6 +203,12 @@ impl Frame {
     pub(super) fn visible(&self) -> Rect {
         let [width, height] = self.sides.map(|side| side as f64 / TICKS);
         Rect::new(0.0, 0.0, width, height)
+    }
+
+    /// The width and height of the visible area, as the edges of records in points count them.
+    pub(super) fn size(&self) -> [i32; 2] {
+        let [_, _, width, height] = self.edges(self.visible(), PageUnits::Points);
+        [width, height]
     }
 
     /// The left, top, right and bottom edges of the visible part of `bounds`, each rounded

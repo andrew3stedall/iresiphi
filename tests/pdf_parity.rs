@@ -3,12 +3,13 @@
 //! `tests/fixtures/pdf_words.pdf` is made here, and what a recipe reads from it is kept in
 //! `tests/fixtures/pdf_words.parity.json`. `tests/python_pdf.py` and
 //! `bindings/node/test/pdf.test.js` read the same file and compare with the same results.
-//! Make both files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
+//! `pdf_inspect.pdf` and `pdf_inspect.parity.json` are the same for what `inspect` says of a file.
+//! Make these files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
 #![cfg(feature = "pdf")]
 #[path = "support/pdf.rs"]
 mod support;
-use iresiphi::RunReport;
 use iresiphi::model::*;
+use iresiphi::{RunReport, inspect};
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use support::*;
@@ -165,6 +166,83 @@ fn parity(file: &Path) -> Json {
 
 /// After so many bytes the file has no content of a page.
 const CUT_OFF_AT: usize = 300;
+
+/// A page of text, one that is turned and has an image too, a scan with text that a scanner
+/// recognized, and a page with nothing on it.
+fn document_to_inspect() -> Vec<u8> {
+    let image = stream(
+        "/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray",
+        "a",
+    );
+    let drawn = "q 612 0 0 792 0 0 cm /X Do Q ";
+    let text = [at(72, 72, "Invoice INV-7"), at(72, 100, "Freight 12.50")].concat();
+    let both = [drawn, &at(72, 400, "Freight 1.10")].concat();
+    let recognized = at(72, 72, "Freight").replace("BT", "BT 3 Tr");
+    let scan = [drawn, &recognized].concat();
+    let turned = "/Rotate 90/CropBox[0 100 500 792]";
+    let pages = [("", &*text), (turned, &both), ("", &scan), ("", "")];
+    support::pages(HELVETICA, &pages, &[image])
+}
+
+/// What `inspect` says of files in several ways, each with what it was asked.
+fn inspected() -> Json {
+    let policy = |diagnostic_values| Policy {
+        allowed_read_roots: vec![fixture("")],
+        diagnostic_values,
+        ..Policy::default()
+    };
+    let ask = |mode: &str, files: &[&str], key: &[&str], shows_values: bool| {
+        let paths: Vec<_> = files.iter().map(|name| fixture(name)).collect();
+        let mut binding = binding(&paths[0]);
+        binding.path = paths.try_into().unwrap();
+        binding.settings.insert("mode".into(), json!(mode));
+        let names: Vec<_> = key.iter().map(|name| (*name).to_owned()).collect();
+        let contents = inspect(&binding, &names, &policy(shows_values)).unwrap();
+        json!({"mode": mode, "files": files, "key": key, "diagnostic_values": shows_values,
+            "contents": contents})
+    };
+    let one = "pdf_inspect.pdf";
+    json!([
+        ask("words", &[one], &["page", "word_id"], false),
+        ask("lines", &[one], &["text"], true),
+        ask(
+            "blocks",
+            &[one, "pdf_words.pdf"],
+            &["page", "block_id"],
+            false
+        ),
+    ])
+}
+
+#[test]
+fn rust_says_of_a_file_what_python_and_node_do() {
+    let (pdf, golden) = (
+        fixture("pdf_inspect.pdf"),
+        fixture("pdf_inspect.parity.json"),
+    );
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    if bless {
+        std::fs::write(&pdf, document_to_inspect()).unwrap();
+    }
+    assert!(
+        std::fs::read(&pdf).unwrap() == document_to_inspect(),
+        "the PDF changed"
+    );
+    let actual = inspected();
+    let group = &actual[0]["contents"]["pages"]["groups"][1];
+    // These do not come from the file with the results.
+    assert_eq!(
+        [&group["width_pt"], &group["height_pt"]],
+        ["692.00", "500.00"]
+    );
+    assert_eq!(actual[2]["contents"]["pages"]["count"], 6);
+    if bless {
+        let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&golden, written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}
 
 #[test]
 fn rust_reads_what_python_and_node_do() {

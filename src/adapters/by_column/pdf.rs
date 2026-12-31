@@ -6,7 +6,8 @@
 //! `weigh.rs` checks a page before it is drawn, with `reach.rs` for the fonts and colors that it can
 //! use. These unpack streams with `unpacked.rs`.
 //! `frame.rs` says where a page shows its content, `glyphs.rs` goes through the drawing of a page,
-//! `fonts.rs` says how tall its text is, and `words.rs` puts the glyphs together.
+//! `fonts.rs` says how tall its text is, and `words.rs` puts the glyphs together. `look.rs` goes
+//! through a file for `inspect` in place of a run.
 //!
 //! Several threads take some pages each. The words of a page go to every source before the next
 //! page is read, so that no thread holds more than those of one page.
@@ -16,6 +17,7 @@ mod document;
 mod fonts;
 mod frame;
 mod glyphs;
+mod look;
 mod reach;
 mod records;
 mod unpacked;
@@ -24,6 +26,7 @@ mod words;
 
 #[cfg(test)]
 pub(super) use document::counted;
+pub(in super::super) use look::look;
 
 use super::super::{
     check_cancel, err,
@@ -263,12 +266,12 @@ impl<'a, 'r: 'a> File<'a, 'r> {
             }
             let words = caught(|| {
                 check_cancel(cancel)?;
-                self.document.words(page, &mut kept, limits, cancel)
+                self.document.page(page, &mut kept, limits, cancel)
             });
             match words {
-                Ok((frame, words)) => {
+                Ok(seen) => {
                     for source in open {
-                        source.page(page, &frame, &words);
+                        source.page(page, &seen.frame, &seen.words);
                     }
                 }
                 Err((error, mut panic)) => {

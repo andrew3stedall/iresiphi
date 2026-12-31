@@ -11,7 +11,7 @@ use super::super::pieces::Scanned;
 use super::super::takes::{Take, boxed};
 use super::frame::Frame;
 use super::words::Word;
-use crate::columns::{Form, Part, Region};
+use crate::columns::{Form, PageUnits, Part, Region};
 use crate::model::*;
 use std::borrow::Cow;
 
@@ -69,14 +69,14 @@ impl<'a> Records<'a> {
 
     /// Add what the source reads of the page at a position.
     pub(super) fn page(&mut self, page: usize, frame: &Frame, words: &[Word]) {
-        match self.records_of(page, frame, words) {
+        match self.add(page, frame, words) {
             Ok(()) if self.records.usable() > self.wanted.most => self.state = State::Enough,
             Ok(()) => {}
             Err(error) => self.stop(error, None),
         }
     }
 
-    fn records_of(&mut self, page: usize, frame: &Frame, words: &[Word]) -> Checked<()> {
+    fn add(&mut self, page: usize, frame: &Frame, words: &[Word]) -> Checked<()> {
         let Wanted {
             settings,
             columns,
@@ -86,16 +86,9 @@ impl<'a> Records<'a> {
         } = self.wanted;
         let records = &mut self.records;
         records.page(page as u32);
-        let is_one = |a: &Word, b: &Word| number(settings.mode, a) == number(settings.mode, b);
-        for record in words.chunk_by(is_one) {
+        for record in records_of(words, settings.mode) {
             records.number(number(settings.mode, &record[0]).into());
-            let others = record[1..].iter();
-            let bounds = others.fold(record[0].bounds, |all, word| all.union(word.bounds));
-            let region = Region {
-                page: page as u32 + 1,
-                edges: frame.edges(bounds, settings.units),
-                units: settings.units,
-            };
+            let region = region(page, frame, record, settings.units);
             if settings.field_bboxes {
                 records.region(region);
             }
@@ -122,11 +115,27 @@ impl<'a> Records<'a> {
 
 /// The number on its page of what `word` is a record of, or a part of. Those that are one record
 /// follow each other.
-fn number(mode: PdfMode, word: &Word) -> u32 {
+pub(super) fn number(mode: PdfMode, word: &Word) -> u32 {
     match mode {
         PdfMode::Words => word.word,
         PdfMode::Lines => word.line,
         PdfMode::Blocks => word.block,
+    }
+}
+
+/// The words of each record of a page.
+pub(super) fn records_of(words: &[Word], mode: PdfMode) -> impl Iterator<Item = &[Word]> {
+    words.chunk_by(move |a, b| number(mode, a) == number(mode, b))
+}
+
+/// Where the record of these words is, on the page at a position.
+pub(super) fn region(page: usize, frame: &Frame, words: &[Word], units: PageUnits) -> Region {
+    let others = words[1..].iter();
+    let bounds = others.fold(words[0].bounds, |all, word| all.union(word.bounds));
+    Region {
+        page: page as u32 + 1,
+        edges: frame.edges(bounds, units),
+        units,
     }
 }
 
@@ -152,8 +161,7 @@ fn joined(words: &[Word], longest: usize) -> Result<Cow<'_, str>> {
     Ok(Cow::Owned(text))
 }
 
-/// Add what the column of a record says to the field that reads it. `file` is the position of the
-/// file in the source, and `words` are the ones that the record is made of.
+/// Add what the column of a record says to the field that reads it.
 fn add(
     take: &mut Take<'_>,
     column: PdfColumn,
@@ -162,18 +170,34 @@ fn add(
     region: Region,
     longest: usize,
 ) -> std::result::Result<(), Wrong> {
+    let value = value(column, file, words, region, longest);
+    match value.map_err(|error| Wrong::Rest(boxed(error)))? {
+        Some(text) => take.text(text.as_bytes(), Form::Text),
+        None => take.missing(None),
+    }
+    .map_err(Wrong::Value)
+}
+
+/// What the column of a record says, if anything. `file` is the position of the file in the
+/// source, and `words` are the ones that the record is made of.
+pub(super) fn value(
+    column: PdfColumn,
+    file: usize,
+    words: &[Word],
+    region: Region,
+    longest: usize,
+) -> Result<Option<Cow<'_, str>>> {
     let first = &words[0];
-    let text = match column {
+    Ok(Some(match column {
         PdfColumn::File => (file + 1).to_string().into(),
         PdfColumn::Page => region.page.to_string().into(),
         PdfColumn::Block => first.block.to_string().into(),
         PdfColumn::Line => first.line.to_string().into(),
         PdfColumn::Word => first.word.to_string().into(),
-        PdfColumn::Text => joined(words, longest).map_err(|error| Wrong::Rest(boxed(error)))?,
+        PdfColumn::Text => joined(words, longest)?,
         PdfColumn::Edge(edge) => region.edge_text(edge).into(),
         // Nothing was recognized, so there is nothing to be sure of.
-        PdfColumn::Confidence => return take.missing(None).map_err(Wrong::Value),
+        PdfColumn::Confidence => return Ok(None),
         PdfColumn::Origin => Cow::Borrowed(TextOrigin::Native.as_str()),
-    };
-    take.text(text.as_bytes(), Form::Text).map_err(Wrong::Value)
+    }))
 }

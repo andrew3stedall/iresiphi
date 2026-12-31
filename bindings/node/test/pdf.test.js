@@ -113,6 +113,16 @@ test('a PDF that cannot be read fails as in Rust and Python', async t => {
   assert.deepEqual(await failure(rsp.pdf(cutOff, {mode: 'words', ocr: 'never'})), golden.errors.cut_off);
 });
 
+test('inspect says what Rust and Python say', async () => {
+  const inspected = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_inspect.parity.json'), 'utf8'));
+  for (const {mode, files, key, diagnostic_values, contents} of inspected) {
+    const binding = rsp.pdf(files.map(name => path.join(fixtures, name)), {mode, ocr: 'never'});
+    const found = await rsp.inspect(binding, {key, policy: {diagnostic_values}});
+    assert.deepEqual(plain(found), contents);
+    assert.equal(typeof found.pages.groups[1].rotation, 'bigint');
+  }
+});
+
 test('a limit can be set', async t => {
   for (const limit of ['pdf_pages', 'pdf_stream_bytes', 'pdf_tokens']) {
     await assert.rejects(run(t, words(), {limits: {[limit]: 1}}), error => {

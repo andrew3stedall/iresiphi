@@ -38,6 +38,15 @@ pub(super) struct Document {
     frames: Vec<Result<Frame>>,
 }
 
+/// What a page shows in its visible area.
+pub(super) struct Seen {
+    pub(super) frame: Frame,
+    /// Its words in the order in which they are read.
+    pub(super) words: Vec<Word>,
+    pub(super) has_images: bool,
+    pub(super) has_invisible_text: bool,
+}
+
 impl Document {
     /// Open the PDF `bytes`, and check that all of it can be found.
     pub(super) fn open(bytes: Bytes, limits: &Limits, cancel: &AtomicBool) -> Result<Self> {
@@ -72,14 +81,14 @@ impl Document {
         }
     }
 
-    /// The words of the page at a position, in the order in which they are read.
-    pub(super) fn words<'p>(
+    /// What the page at a position shows.
+    pub(super) fn page<'p>(
         &'p self,
         page: usize,
         kept: &mut Kept<'p>,
         limits: &Limits,
         cancel: &AtomicBool,
-    ) -> Result<(Frame, Vec<Word>)> {
+    ) -> Result<Seen> {
         let mut read = || {
             let frame = self.frames[page].clone()?;
             let page = &self.pdf.pages()[page];
@@ -96,8 +105,13 @@ impl Document {
                 (kept.fonts, kept.taken) = (Fonts::new(), weighed.kept);
             }
             kept.fonts.start_page(page, weighed.fonts, cancel)?;
-            let glyphs = glyphs::of_page(page, &weighed.content, &frame, &mut kept.fonts, cancel)?;
-            Ok((frame, words::in_order(glyphs)?))
+            let drawing = glyphs::of_page(page, &weighed.content, &frame, &mut kept.fonts, cancel)?;
+            Ok(Seen {
+                words: words::in_order(drawing.glyphs)?,
+                has_images: drawing.has_images,
+                has_invisible_text: drawing.has_invisible_text,
+                frame,
+            })
         };
         read().map_err(|error| on_page(error, page + 1))
     }

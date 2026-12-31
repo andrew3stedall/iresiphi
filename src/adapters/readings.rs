@@ -495,8 +495,8 @@ impl Readings {
             Type::String,
         ];
         let (mut dates, mut numbers) = (Vec::new(), Numbers::new(&declared.numbers, name));
-        // A SQLite binding has no setting for a format.
-        if adapter == Adapter::Sqlite {
+        // The bindings of these have no setting for a format.
+        if matches!(adapter, Adapter::Sqlite | Adapter::Pdf) {
             numbers.formats.clear();
         } else {
             let declared = declared.dates.iter().cloned().map(Dates::Declared);

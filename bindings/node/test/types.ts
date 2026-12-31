@@ -56,7 +56,10 @@ async function files(recipe: Recipe) {
   pdf('a.pdf', {mode: 'pages', ocr: 'never'});
   // @ts-expect-error what is a record has to be said
   pdf('a.pdf', {ocr: 'never'});
-  pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'normalized'});
+  const pages = (await inspect(pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'normalized'}))).pages;
+  const scans: bigint | undefined = pages?.content.only_images;
+  const turned: boolean | undefined = pages?.groups.some(group => group.rotation === 90n && group.content === 'neither');
+  void [scans, turned];
   // @ts-expect-error places are in points or parts of the page
   pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'pixels'});
   // @ts-expect-error there is no such setting

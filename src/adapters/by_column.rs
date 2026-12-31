@@ -27,6 +27,9 @@ mod takes;
 mod workbook;
 mod xml_text;
 
+#[cfg(feature = "pdf")]
+pub(super) use pdf::look as look_at_pdf;
+
 use super::{
     bindings::{binding_identity, check_settings},
     budgets::{FileUse, file_sizes, limit, no_room},
