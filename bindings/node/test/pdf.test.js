@@ -1,4 +1,4 @@
-// Words of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` makes the
+// Words and tables of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` makes the
 // file and the results that are compared here.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
@@ -121,6 +121,111 @@ test('inspect says what Rust and Python say', async () => {
     assert.deepEqual(plain(found), contents);
     assert.equal(typeof found.pages.groups[1].rotation, 'bigint');
   }
+});
+
+test('the tables of a PDF are those that Rust and Python read', async t => {
+  const drawn = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_tables.parity.json'), 'utf8'));
+  const tables = (options = {}) => rsp.pdf(path.join(fixtures, 'pdf_tables.pdf'), {
+    mode: 'table', ocr: 'never', headerRows: 2, repeatedColumns: ['Order'], leaveOut: {Order: {starts_with: 'Subtotal'}},
+    pages: [1, '2-'], crop: [0, 0, '612.0', 700], verticalStrategy: 'lines_strict', snapTolerance: '2.5',
+    numberFormat: {thousands: ','}, ...options});
+  assert.deepEqual(tables().settings, drawn.settings);
+  const recipe = new rsp.Recipe(drawn.canonical_json);
+  t.after(() => recipe.close());
+  const read = binding => rsp.run(recipe, {rows: binding}, {policy: {evidence: 'full'}});
+  const result = await read(tables());
+  t.after(() => result.close());
+  assert.deepEqual([...result.rows('out')], typed(drawn.rows));
+  assert.deepEqual(placed(result.evidence(), 'source'), drawn.primary);
+  assert.deepEqual(plain(pick(result.manifest.sources.rows, Object.keys(drawn.source))), drawn.source);
+  assert.deepEqual(plain(await rsp.inspect(tables(), {key: ['page', 'table', 'row']})), drawn.contents);
+  await assert.rejects(read(tables({tableIndex: 2})), error => {
+    assert.deepEqual(pick(error.record, Object.keys(drawn.table_index_2)), drawn.table_index_2);
+    return true;
+  });
+  await assert.rejects(read(tables({snapTolerance: 2.5})), {code: 'NON_PORTABLE'});
+  assert.throws(() => words({tableIndex: 2}), {code: 'INVALID_BINDING'});
+  const every = {
+    headerRow: 1, columns: ['a', null], tableIndex: 1, wrappedColumns: ['a'], continuation: 'same_columns', stopAt: {a: 'Total'}, explicitVerticalLines: [1, '2.5'], explicitHorizontalLines: [3], withinBbox: [0, 0, 1, 1], outsideBbox: [0, 0, 1, 1],
+    horizontalStrategy: 'lines', joinTolerance: 1, intersectionTolerance: 1, edgeMinLength: 1, dateFormat: 'a',
+    timestampFormat: 'b', timezone: 'c'};
+  const names = Object.keys(every).map(name => name.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`));
+  assert.deepEqual(pick(tables(every).settings, names), Object.fromEntries(names.map((name, at) => [name, Object.values(every)[at]])));
+});
+
+test('a table without lines is what Rust and Python read', async t => {
+  const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_text_tables.parity.json'), 'utf8'));
+  const table = (options = {}) => rsp.pdf(path.join(fixtures, 'pdf_text_tables.pdf'), {
+    mode: 'table', ocr: 'never', verticalStrategy: 'text', horizontalStrategy: 'text', wrappedColumns: ['Description'],
+    repeatedColumns: ['Order'], leaveOut: {Description: ''}, numberFormat: {thousands: ','}, ...options});
+  assert.deepEqual(table().settings, golden.settings);
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  const read = binding => rsp.run(recipe, {rows: binding}, {policy: {evidence: 'full'}});
+  const result = await read(table());
+  t.after(() => result.close());
+  assert.deepEqual([...result.rows('out')], typed(golden.rows));
+  assert.deepEqual(placed(result.evidence(), 'source'), golden.primary);
+  assert.deepEqual(plain(pick(result.manifest.sources.rows, Object.keys(golden.source))), golden.source);
+  assert.deepEqual(plain(await rsp.inspect(table())), golden.contents);
+  await assert.rejects(read(table({wrappedColumns: undefined})), error => {
+    assert.deepEqual(pick(error.record, Object.keys(golden.not_wrapped)), golden.not_wrapped);
+    return true;
+  });
+});
+
+test('a table over several pages is what Rust and Python read', async t => {
+  const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_long_tables.parity.json'), 'utf8'));
+  const table = (options = {}) => rsp.pdf(path.join(fixtures, 'pdf_long_tables.pdf'), {
+    mode: 'table', ocr: 'never', continuation: 'same_columns', stopAt: {Order: 'Total'},
+    leaveOut: {Order: {starts_with: 'Carried'}}, repeatedColumns: ['Order'], wrappedColumns: ['Item'],
+    numberFormat: {thousands: ','}, ...options});
+  assert.deepEqual(table().settings, golden.settings);
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  const read = binding => rsp.run(recipe, {rows: binding}, {policy: {evidence: 'full'}});
+  const result = await read(table());
+  t.after(() => result.close());
+  assert.deepEqual([...result.rows('out')], typed(golden.rows));
+  assert.deepEqual(placed(result.evidence(), 'source'), golden.primary);
+  assert.deepEqual(plain(pick(result.manifest.sources.rows, Object.keys(golden.source))), golden.source);
+  assert.deepEqual(plain(await rsp.inspect(table(), {key: ['page', 'table', 'row']})), golden.contents);
+  await assert.rejects(read(table({continuation: 'repeated_header'})), error => {
+    assert.deepEqual(pick(error.record, Object.keys(golden.repeated_header)), golden.repeated_header);
+    return true;
+  });
+});
+
+test('documents with labels are what Rust and Python read', async t => {
+  const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_documents.parity.json'), 'utf8'));
+  const file = path.join(fixtures, 'pdf_documents.pdf');
+  const invoices = (options = {}) => rsp.pdf(file, {
+    mode: 'document', ocr: 'never', startsAt: 'Invoice number',
+    labels: {
+      'Bill to': {direction: 'below', lines: 2, stopAt: '7'},
+      'Total due': {box: [300, '420.5', -2, 14], valueRegex: '[0-9,.]+'}},
+    outsideBbox: [40, 195, 360, 245], dateFormat: 'DD/MM/YYYY', numberFormat: {thousands: ','}, ...options});
+  assert.deepEqual(invoices().settings, golden.settings);
+  assert.deepEqual(invoices({labels: {a: 'left', b: {text: ['B'], take: undefined}}}).settings.labels, {a: 'left', b: {text: ['B']}});
+  assert.throws(() => invoices({labels: {a: {stop_at: 'B'}}}), {code: 'INVALID_BINDING'});
+  assert.throws(() => invoices({headerRow: 1}), {code: 'INVALID_BINDING'});
+  const lines = rsp.pdf(file, {mode: 'table', ocr: 'never', numberFormat: {thousands: ','}});
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  const read = binding => rsp.run(recipe, {invoices: binding, lines}, {policy: {evidence: 'full'}});
+  const result = await read(invoices());
+  t.after(() => result.close());
+  assert.deepEqual([...result.rows('found')], typed(golden.rows));
+  assert.deepEqual(placed(result.evidence('candidate'), 'candidate'), golden.candidate);
+  assert.deepEqual(plain(pick(result.manifest.sources.invoices, Object.keys(golden.source))), golden.source);
+  for (const [name, diagnostic_values] of [['contents', false], ['contents_with_values', true]]) {
+    const contents = await rsp.inspect(invoices(), {key: ['file', 'page'], policy: {diagnostic_values}});
+    assert.deepEqual(plain(contents), golden[name]);
+  }
+  await assert.rejects(read(invoices({startsAt: undefined})), error => {
+    assert.deepEqual(pick(error.record, Object.keys(golden.without_starts_at)), golden.without_starts_at);
+    return true;
+  });
 });
 
 test('a limit can be set', async t => {

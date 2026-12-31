@@ -7,7 +7,7 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 | Builder | Summary |
 | --- | --- |
 | [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](#json-ndjson-csv-xlsx-and-sqlite) | Name the file or files a source is read from, by their type. |
-| [`pdf`](#pdf) | Experimental binding for the words, lines or blocks of PDF files. |
+| [`pdf`](#pdf) | Experimental binding for the words, lines, blocks or table rows of PDF files. |
 | [`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`](#experimental-sources-parquet-arrow-arrow_table-postgres-and-snowflake) | Experimental bindings for Parquet, Arrow IPC, Python dataframes, PostgreSQL, and Snowflake. |
 | [`binding`](#binding) | Bind one recipe source ID to a concrete source with adapter settings. |
 | [`policy`](#policy) | Declare allowed read/output roots, resource budgets, placement, key transfers, and evidence policy. |
@@ -68,21 +68,39 @@ with rsp.run(recipe, files) as result:
 
 ## `pdf`
 
-*(Experimental)* Read the words, lines or blocks of one or more PDF files. Each is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how they are put together and what is refused.
+*(Experimental)* Read the words, lines or blocks of one or more PDF files, or the rows of their tables. Each is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how they are put together and what is refused.
 
 ### Syntax
 
 ```python signature
-rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points")
+rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, header_rows=None, columns=None, repeated_columns=None, wrapped_columns=None, leave_out=None, pages=None, table_index=None, crop=None, within_bbox=None, outside_bbox=None, vertical_strategy=None, horizontal_strategy=None, explicit_vertical_lines=None, explicit_horizontal_lines=None, continuation=None, stop_at=None, labels=None, starts_at=None, snap_tolerance=None, join_tolerance=None, intersection_tolerance=None, edge_min_length=None, date_format=None, timestamp_format=None, timezone=None, number_format=None)
 ```
 
 ### Arguments
 
 - **`path`** *(required)*: Path to a PDF file, or a list of paths read as one source. The column `file` tells their records apart. See [Several files](../../pdf.md#several-files).
-- **`mode`** *(required)*: What each record is: `"words"`, `"lines"` or `"blocks"`. A line goes across all columns of text on the page.
+- **`mode`** *(required)*: What each record is: `"words"`, `"lines"`, `"blocks"`, `"table"` for the rows of [tables](../../pdf.md#tables), or `"document"` for the [labels](../../pdf.md#documents-with-labels) of a whole file. A line goes across all columns of text on the page.
 - **`ocr`** *(required)*: `"never"`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`field_bboxes`** *(optional, default `True`)*: Whether [evidence](../classes/run-result.md#evidence) has `field_locations`, which says where on the page each field comes from. `False` takes less memory.
 - **`units`** *(optional, default `"points"`)*: `"points"` gives places in points from the top left of the visible page, with 2 decimal places. `"normalized"` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
+
+These are only for `mode="document"`, and [PDF sources](../../pdf.md#documents-with-labels) explains them:
+
+- **`labels`** *(optional)*: Where the value of a label is, when it is not to the right: `{"Bill to": "below"}`, or a dict with `direction`, `text`, `regex`, `box`, `lines`, `stop_at`, `value_regex` and `take`.
+- **`starts_at`** *(optional)*: The label that has another value for each document of a file. Without it, each file is one document.
+
+`pages`, `crop`, `within_bbox`, `outside_bbox` and the formats are for documents and tables. All others are only for `mode="table"`, and [PDF sources](../../pdf.md#tables) explains them:
+
+- **`header_row`**, **`header_rows`**, **`columns`** *(optional)*: Where the column names are, or the names themselves from the left. A heading over several columns gives names such as `Price / Unit`.
+- **`repeated_columns`** *(optional)*: The columns in which every row that a merged cell covers has its value. In others only the first row has it. Without lines, an empty cell has the last value above it.
+- **`wrapped_columns`** *(optional)*: The columns whose text can go on over several lines of a row, for tables without lines between the rows, or cut by a page break.
+- **`leave_out`** *(optional)*: Rows that are not records, such as subtotals, as for `csv`.
+- **`continuation`** *(optional, default `"none"`)*: Whether the first table of a page goes on with the last one of the page before: `"repeated_header"` when both have the same names, or `"same_columns"` when the columns are at the same places, also without names. See [Tables over several pages](../../pdf.md#tables-over-several-pages).
+- **`stop_at`** *(optional)*: The row where a table ends, written as in `leave_out`. It and what is below it are not read.
+- **`pages`**, **`table_index`**, **`crop`**, **`within_bbox`**, **`outside_bbox`** *(optional)*: Which pages, tables or parts of a page are read.
+- **`vertical_strategy`**, **`horizontal_strategy`** *(optional)*: What divides the columns and the rows: `"lines"`, `"lines_strict"`, `"text"` for the space between texts, or `"explicit"` for the places in **`explicit_vertical_lines`** and **`explicit_horizontal_lines`**. See [Tables without lines](../../pdf.md#tables-without-lines).
+- **`snap_tolerance`**, **`join_tolerance`**, **`intersection_tolerance`**, **`edge_min_length`** *(optional)*: What counts as a line of a table. Lengths are `int`, `Decimal` or text, and never `float`.
+- **`date_format`**, **`timestamp_format`**, **`timezone`**, **`number_format`** *(optional)*: How values are written, as for `csv`.
 
 A scan that was made searchable holds its words as invisible text. That is left out, so such a file gives no records and **no error**.
 
@@ -121,6 +139,145 @@ with rsp.run(rsp.recipe("words", found),
 2 1.10 112.68
 2 café 300.00
 [{'bbox': ['72.00', '63.38', '110.02', '74.48'], 'origin': 'native', 'page': 1}]
+```
+
+The file [pdf_tables.pdf](../../../tests/fixtures/pdf_tables.pdf) has a table on each page, in which `Price` is a heading over `Unit` and `Total`, and one cell with an order covers two rows:
+
+```python
+class Line(rsp.Record, identity=["page", "table", "row"]):
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    order = rsp.text("Order")
+    total = rsp.decimal("Price / Total")
+
+
+lines = rsp.source("lines", Line)
+found = rsp.output("found", one_row_per=lines,
+                   columns={"page": lines.page, "order": lines.order, "total": lines.total})
+binding = rsp.pdf("pdf_tables.pdf", mode="table", ocr="never", header_rows=2,
+                  repeated_columns=["Order"], leave_out={"Order": {"starts_with": "Subtotal"}})
+with rsp.run(rsp.recipe("lines", found), {"lines": binding}, rsp.policy(evidence="full")) as result:
+    for row in result.rows("found"):
+        print(row["page"], row["order"], row["total"])
+    print(result.evidence()[1]["source"]["location"])
+```
+
+```text
+1 A1 10.00
+1 A1 5.00
+2 A1 10.00
+2 A1 5.00
+page:1 table:1 row:4
+```
+
+The table in [pdf_text_tables.pdf](../../../tests/fixtures/pdf_text_tables.pdf) has no lines. It is found by the names of its columns:
+
+```python
+class Item(rsp.Record, identity=["page", "table", "row"]):
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    description = rsp.text("Description")
+    amount = rsp.decimal("Amount")
+
+
+items = rsp.source("items", Item)
+found = rsp.output("found", one_row_per=items,
+                   columns={"description": items.description, "amount": items.amount})
+binding = rsp.pdf("pdf_text_tables.pdf", mode="table", ocr="never", vertical_strategy="text",
+                  horizontal_strategy="text", wrapped_columns=["Description"],
+                  leave_out={"Description": ""}, number_format={"thousands": ","})
+with rsp.run(rsp.recipe("items", found), {"items": binding}) as result:
+    for row in result.rows("found"):
+        print(row["description"], row["amount"])
+    print(result.manifest["sources"]["items"]["left_out"])
+```
+
+```text
+Hex bolt M8 zinc plated 1250.50
+Washer 3.00
+Wall anchor 10.00
+1
+```
+
+The table in [pdf_long_tables.pdf](../../../tests/fixtures/pdf_long_tables.pdf) goes over three pages. The last one does not have the names, and a page break goes through a row:
+
+```python
+class Part(rsp.Record, identity=["page", "table", "row"]):
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    order = rsp.text("Order")
+    item = rsp.text("Item")
+    amount = rsp.decimal("Amount")
+
+
+parts = rsp.source("parts", Part)
+found = rsp.output("found", one_row_per=parts,
+                   columns={"order": parts.order, "item": parts.item, "amount": parts.amount})
+binding = rsp.pdf("pdf_long_tables.pdf", mode="table", ocr="never", continuation="same_columns",
+                  repeated_columns=["Order"], wrapped_columns=["Item"], stop_at={"Order": "Total"},
+                  leave_out={"Order": {"starts_with": "Carried"}}, number_format={"thousands": ","})
+with rsp.run(rsp.recipe("parts", found), {"parts": binding}, rsp.policy(evidence="full")) as result:
+    for row in result.rows("found"):
+        print(row["order"], row["item"], row["amount"])
+    print([place["page"] for place in result.evidence()[1]["field_locations"]["item"]])
+```
+
+```text
+A1 Hex bolt M8 4.00
+A1 Threaded rod zinc plated 1250.50
+A1 Washer 3.00
+B2 Wall anchor 10.00
+B2 Drill 20.00
+[1, 2]
+```
+
+The file [pdf_documents.pdf](../../../tests/fixtures/pdf_documents.pdf) has two invoices, and the first one goes over two pages. Each line of their tables finds the labels of its invoice:
+
+```python
+class Invoice(rsp.Record, identity=["file", "page"]):
+    file = rsp.integer()
+    page = rsp.integer()
+    last_page = rsp.integer()
+    number = rsp.text("Invoice number")
+    date = rsp.date("Invoice date")
+    buyer = rsp.text("Bill to")
+
+
+class Detail(rsp.Record, identity=["file", "page", "table", "row"]):
+    file = rsp.integer()
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    item = rsp.text("Item")
+    amount = rsp.decimal("Amount")
+
+
+details = rsp.source("details", Detail)
+invoices = rsp.source("invoices", Invoice)
+invoice = details.lookup(invoices, on={"file": details.file},
+                         when=rsp.in_range(details.page, invoices.page, invoices.last_page,
+                                           bounds="inclusive"))
+found = rsp.output("found", one_row_per=details,
+                   columns={"number": invoice.number, "date": invoice.date, "buyer": invoice.buyer,
+                            "item": details.item, "amount": details.amount})
+file = "pdf_documents.pdf"
+bindings = {
+    "details": rsp.pdf(file, mode="table", ocr="never", number_format={"thousands": ","}),
+    "invoices": rsp.pdf(file, mode="document", ocr="never", labels={"Bill to": "below"},
+                        starts_at="Invoice number", date_format="DD/MM/YYYY"),
+}
+with rsp.run(rsp.recipe("invoices", found), bindings) as result:
+    for row in result.rows("found"):
+        print(row["number"], row["date"], row["buyer"], row["item"], row["amount"])
+```
+
+```text
+INV-7 2026-12-31 Jane Citizen Hex bolt 1250.50
+INV-7 2026-12-31 Jane Citizen Washer 3.00
+INV-8 2027-01-01 Hilltop Stores Wall anchor 10.00
 ```
 
 ---
@@ -208,7 +365,7 @@ iresiphi.build.binding(
 | `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. Any other data cell that starts with two backslashes loses one, so `\\server` reads as `\server`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name, or `int`, 1-based position among the worksheets) or `range` (`str`, exact name of a named range or Excel table), or both; `header_row` (`int`, 1-based row of the column headers, counted from the top of the `range` if there is one) | `decimal_quantization` (`{field: {"scale": 0..38, "rounding": ...}}`), `excel_dates` (`list[str]` of date/timestamp field names; a timestamp is rounded to the millisecond), `leave_out`, `date_format`, `timestamp_format`, `timezone`, `number_format` (for text cells or offset-free timestamps), `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. A field that would read a merged cell other than the top-left one fails with `XLSX_MERGED_CELL`. |
 | `"sqlite"` | `table` (`str`, ordinary rowid table name) | `timezone` (for offset-free timestamp text) | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. A database with an unfinished write in its rollback journal is refused (`INVALID_SQLITE`); see [SQLite sources](../../sqlite.md#binding-a-table). |
-| `"pdf"` *(experimental)* | `mode` (`"words"`, `"lines"` or `"blocks"`), `ocr` (`"never"`) | `field_bboxes` (`bool`, default `true`), `units` (`"points"`, the default, or `"normalized"`) | See [`pdf`](#pdf). |
+| `"pdf"` *(experimental)* | `mode` (`"words"`, `"lines"`, `"blocks"` or `"table"`), `ocr` (`"never"`) | `field_bboxes` (`bool`, default `true`), `units` (`"points"`, the default, or `"normalized"`), and [those of tables](../../pdf.md#tables) | See [`pdf`](#pdf). |
 | `"parquet"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Parquet file(s) with flat column projection. Local columnar reads hold the encoded file once; record fallback copies it once more while decoding. See [support matrix](../../support.md#parquet-and-arrow-limits). |
 | `"arrow"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Arrow IPC file(s) or streams with flat column projection. Also used by `arrow_table(...)`. |
 | `"postgres"` *(experimental)* | `database`, `user`, `table` | `schema` (default `"public"`), `host`, `port`, `timezone`, `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `auth_mode`, `service`, `service_file`, `password_env`, `password_file`, `pgpass_file`, `aws_region`, `tenant_id`, `client_id`, `client_secret_env`, `token_env`, `token_file` | `path` is a `postgresql://` URI, or a Unix socket on Linux. See the [support matrix](../../support.md#postgresql-limits). |
@@ -431,7 +588,7 @@ When limits are omitted, the byte budget is one quarter of available memory, wit
 | `statement_timeout_secs` | `60` (optional) | Statement or request timeout in seconds for remote database and cloud adapters (minimum 1). |
 | `pdf_pages` | `100_000` (optional) | Maximum pages of one PDF file. |
 | `pdf_stream_bytes` | `268_435_456` (256 MiB, optional) | Maximum bytes that the tables of one PDF file unpack to, and by itself that each page takes to draw. See [PDF sources](../../pdf.md#limits). |
-| `pdf_tokens` | `250_000` (optional) | Maximum bytes of text that one page of a PDF shows. |
+| `pdf_tokens` | `250_000` (optional) | Maximum bytes of text that one page of a PDF shows, and by itself the crossings and cells of its table lines. |
 
 ### Returns
 

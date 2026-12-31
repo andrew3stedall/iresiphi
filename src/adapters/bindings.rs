@@ -6,7 +6,7 @@ use super::{
     formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     io_error,
     leave_out::{LEAVE_OUT, LeaveOut},
-    pdf_settings::{PDF_SETTINGS, check_pdf_binding, pdf_settings},
+    pdf_settings::{check_pdf_binding, pdf_settings},
     xlsx_settings::XLSX_SETTINGS,
 };
 use crate::columns::PageUnits;
@@ -104,13 +104,14 @@ pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error
 pub(super) fn check_settings(binding: &Binding) -> Result<()> {
     if binding.adapter == Adapter::Pdf {
         check_pdf_binding(binding)?;
+        return check_files(binding);
     }
     check_files(binding)?;
     let known: &[&str] = match binding.adapter {
         Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => VALUE_SETTINGS,
         Adapter::Csv => CSV_SETTINGS,
         Adapter::Xlsx => XLSX_SETTINGS,
-        Adapter::Pdf => PDF_SETTINGS,
+        Adapter::Pdf => unreachable!("its settings depend on its mode"),
         Adapter::Sqlite => &["table", TIMEZONE],
         Adapter::Postgres => super::postgres::SETTINGS,
         Adapter::Snowflake => &["profile", "database", "schema", "table", TIMEZONE],
@@ -173,6 +174,7 @@ pub(crate) fn declared_format(
     }
     if binding.adapter == Adapter::Pdf {
         let settings = pdf_settings(binding)?.describe();
+        let settings = settings.into_iter();
         declared.extend(settings.map(|(key, value)| (key.to_owned(), value)));
     }
     Ok((!declared.is_empty()).then(|| declared.into()))

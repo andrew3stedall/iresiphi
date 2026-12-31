@@ -124,6 +124,13 @@ pub(crate) struct Region {
 }
 
 impl Region {
+    /// Of a field that is not read from a page, or that the page does not have.
+    pub(crate) const NOWHERE: Self = Self {
+        page: 0,
+        edges: [0; 4],
+        units: PageUnits::Points,
+    };
+
     /// As evidence says it. All text is what the file itself has.
     pub(crate) fn describe(&self) -> FieldLocation {
         FieldLocation {
@@ -155,13 +162,28 @@ pub(crate) struct FilePlaces {
     pub(crate) counts_elements: bool,
     /// How many of its elements the binding says are no records.
     pub(crate) left_out: usize,
-    /// Where each record is on its page. Empty when that is not known or not kept.
+    /// Where each record is on its page, or each of its fields when they are apart. Empty when
+    /// that is not known or not kept.
     pub(crate) regions: Vec<Region>,
+    /// The other places of the few fields that have several, in the order of the records.
+    pub(crate) others: Vec<OtherPlace>,
+}
+
+/// One more place of a field, whose value goes on there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OtherPlace {
+    /// The position of the record, and of the field in it.
+    pub(crate) row: u32,
+    pub(crate) field: u32,
+    pub(crate) region: Region,
 }
 
 impl FilePlaces {
     pub(super) fn held_bytes(&self) -> usize {
-        self.nest.held_bytes() + self.numbered.held_bytes() + size_of_val(&*self.regions)
+        self.nest.held_bytes()
+            + self.numbered.held_bytes()
+            + size_of_val(&*self.regions)
+            + size_of_val(&*self.others)
     }
 }
 
@@ -235,8 +257,10 @@ pub(crate) struct Places {
     numbered: Numbered,
     /// How many elements of each file of the source are no records.
     left_out: Vec<usize>,
-    /// Where each record is on its page, when that is kept.
+    /// Where each record is on its page, or each of its fields, when that is kept.
     regions: Vec<Region>,
+    /// The other places of the fields that have several.
+    others: Vec<OtherPlace>,
     rows: usize,
 }
 
@@ -260,6 +284,7 @@ impl Places {
         let mut left_out = vec![0; files.len()];
         let all = || parts.iter().flatten().map(|part| part.regions.len());
         let mut regions = Vec::with_capacity(all().sum());
+        let mut others = Vec::new();
         let mut rows = 0;
         // The elements of the file that the parts before this one read.
         let (mut current, mut elements) = (None, 0u64);
@@ -289,6 +314,10 @@ impl Places {
             });
             left_out[part.file] += part.left_out;
             regions.extend_from_slice(&part.regions);
+            others.extend(part.others.iter().map(|other| OtherPlace {
+                row: rows as u32 + other.row,
+                ..*other
+            }));
             rows += part.rows;
             elements += u64::from(part.elements);
         }
@@ -300,13 +329,24 @@ impl Places {
             numbered,
             left_out,
             regions,
+            others,
             rows,
         }
     }
 
-    /// Where record `index` is on its page.
-    pub(super) fn region(&self, index: usize) -> Option<Region> {
-        self.regions.get(index).copied()
+    /// Where record `index` is on its page: one place for all of its fields, or one for each.
+    pub(super) fn regions(&self, index: usize) -> &[Region] {
+        // Every record has equally many.
+        let each = self.regions.len() / self.rows.max(1);
+        &self.regions[index * each..][..each]
+    }
+
+    /// The other places of the fields of record `index`, each with the position of its field.
+    pub(super) fn others(&self, index: usize) -> impl Iterator<Item = (usize, &Region)> {
+        let from = (self.others).partition_point(|other| (other.row as usize) < index);
+        let own = self.others[from..].iter();
+        let own = own.take_while(move |other| other.row as usize == index);
+        own.map(|other| (other.field as usize, &other.region))
     }
 
     pub(crate) fn rows(&self) -> usize {
@@ -413,7 +453,10 @@ impl Places {
         let files = self.files.iter();
         let files = files.map(|(_, file)| size_of_val(file) + file.start.location.len());
         let own = self.nest.held_bytes() + self.numbered.held_bytes();
-        own + size_of_val(&*self.regions) + formulas + files.sum::<usize>()
+        own + size_of_val(&*self.regions)
+            + size_of_val(&*self.others)
+            + formulas
+            + files.sum::<usize>()
     }
 }
 

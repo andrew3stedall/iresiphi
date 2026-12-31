@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The setting that names the rows, in the bindings of files that have columns.
 pub(super) const LEAVE_OUT: &str = "leave_out";
+/// The setting that names the row where a table ends.
+pub(super) const STOP_AT: &str = "stop_at";
 
 /// What the cells of one column hold in the rows to leave out.
 #[derive(Default)]
@@ -26,8 +28,26 @@ impl LeaveOut {
     /// A column maps to a text, to a list of them, or to `{"equals": ..., "starts_with":
     /// ...}` with either or both.
     pub(super) fn from_binding(binding: &Binding) -> Result<Self> {
-        let invalid = |why: String| err("INVALID_BINDING", format!("{LEAVE_OUT}{why}"));
-        let Some(declared) = binding.settings.get(LEAVE_OUT) else {
+        Self::from_setting(binding, LEAVE_OUT)
+    }
+
+    /// The rows where a table ends, which are said the same way. A blank cell says nothing of
+    /// that, as every table has some.
+    pub(super) fn stops(binding: &Binding) -> Result<Self> {
+        let stops = Self::from_setting(binding, STOP_AT)?;
+        let mut texts = stops.columns.iter().flat_map(|(_, texts)| &texts.equals);
+        match texts.any(String::is_empty) {
+            true => Err(err(
+                "INVALID_BINDING",
+                format!("{STOP_AT} needs texts that are not empty"),
+            )),
+            false => Ok(stops),
+        }
+    }
+
+    fn from_setting(binding: &Binding, key: &str) -> Result<Self> {
+        let invalid = |why: String| err("INVALID_BINDING", format!("{key}{why}"));
+        let Some(declared) = binding.settings.get(key) else {
             return Ok(Self::default());
         };
         let declared = declared.as_object().ok_or_else(|| {
@@ -77,6 +97,12 @@ impl LeaveOut {
             columns.push((column.clone(), found));
         }
         Ok(Self { columns })
+    }
+
+    /// Whether there are no rules.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+    pub(super) fn is_empty(&self) -> bool {
+        self.columns.is_empty()
     }
 
     /// The columns that the rules are about.
@@ -138,16 +164,36 @@ impl NotRecords<'_> {
     /// Whether to leave out the row whose cells are `cell`, counting it if so. A cell the
     /// row does not have holds nothing, not even the empty text.
     pub(super) fn has<'c>(&self, cell: impl Fn(usize) -> Option<&'c str>) -> bool {
-        let found = self.columns.iter().any(|(position, texts)| {
-            cell(*position).is_some_and(|cell| {
-                texts.equals.iter().any(|text| text == cell)
-                    || texts.starts_with.iter().any(|text| cell.starts_with(text))
-            })
-        });
+        let found = self.is_one(cell);
         if found {
             self.found.fetch_add(1, Ordering::Relaxed);
         }
         found
+    }
+
+    /// The same, without counting it.
+    pub(super) fn is_one<'c>(&self, cell: impl Fn(usize) -> Option<&'c str>) -> bool {
+        self.columns.iter().any(|(position, texts)| {
+            cell(*position).is_some_and(|cell| {
+                texts.equals.iter().any(|text| text == cell)
+                    || texts.starts_with.iter().any(|text| cell.starts_with(text))
+            })
+        })
+    }
+
+    /// Whether one of the cells has a text that says so, and is not only blank. This counts
+    /// nothing.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+    pub(super) fn has_text(&self, cell: impl Fn(usize) -> Option<String>) -> bool {
+        self.columns.iter().any(|(position, texts)| {
+            let mut own = texts.equals.iter().chain(&texts.starts_with);
+            own.any(|text| !text.is_empty())
+                && cell(*position).is_some_and(|cell| {
+                    !cell.is_empty()
+                        && (texts.equals.contains(&cell)
+                            || texts.starts_with.iter().any(|text| cell.starts_with(text)))
+                })
+        })
     }
 
     /// The positions of the columns that say which rows these are.

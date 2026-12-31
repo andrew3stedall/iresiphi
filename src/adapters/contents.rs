@@ -9,7 +9,7 @@ use super::{
     budgets::limit,
     check_cancel,
     cloud_auth::is_cloud_uri_str,
-    contents_pages::{Pages, PdfPages},
+    contents_pages::{Pages, PdfPages, Proposals, ProposedLabel},
     contents_table::{KeyColumn, Note, Table, TableContents, finish, rows},
     csv::{CsvRecords, is_left_out, text_of},
     csv_settings::CsvDialect,
@@ -44,6 +44,10 @@ pub struct Contents {
     /// What the pages are. Only for PDF files, whose records are in the one table.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages: Option<PdfPages>,
+    /// Texts that can be labels with values, in the order of their first places. Only for PDF
+    /// files that are read as documents, and only the first 1,000.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<ProposedLabel>>,
     pub tables: Vec<TableContents>,
 }
 
@@ -87,6 +91,7 @@ pub fn inspect_with_cancel(
         file: 0,
         start: String::new(),
         pages: Pages::default(),
+        labels: None,
     };
     if binding.adapter == Adapter::Postgres {
         inspection.file = 1;
@@ -100,6 +105,7 @@ pub fn inspect_with_cancel(
             adapter: binding.adapter,
             files: 1,
             pages: None,
+            labels: None,
             tables,
         });
     }
@@ -129,10 +135,24 @@ pub fn inspect_with_cancel(
             .map_err(|e| in_file(e, &binding.path, number))?;
     }
     inspection.missing_arrays();
+    if binding.adapter == Adapter::Pdf && inspection.tables.is_empty() {
+        let at = inspection.table(Vec::new(), TableContents::default())?;
+        inspection.tables[at].note(Note {
+            code: "NO_TABLE",
+            message: "there is no table in what is read that is divided as the binding says".into(),
+            remediation: "With the strategy lines, a table needs both level and upright lines between its cells. Set vertical_strategy and horizontal_strategy to text for one that has only space between them.".into(),
+            places: Vec::new(),
+        });
+    }
     let pages = (binding.adapter == Adapter::Pdf).then(|| {
         let (pages, notes) = std::mem::take(&mut inspection.pages).finish();
         inspection.tables[0].found.notes.extend(notes);
         pages
+    });
+    let labels = inspection.labels.take().map(|labels| {
+        let (labels, notes) = labels.finish(policy.diagnostic_values);
+        inspection.tables[0].found.notes.extend(notes);
+        labels
     });
     let files = binding.path.count();
     let tables = finish(inspection.tables, files)?;
@@ -143,6 +163,7 @@ pub fn inspect_with_cancel(
         adapter: binding.adapter,
         files,
         pages,
+        labels,
         tables,
     })
 }
@@ -245,9 +266,14 @@ fn snowflake_contents(
         adapter: binding.adapter,
         files: 1,
         pages: None,
+        labels: None,
         tables,
     })
 }
+
+/// The most tables of a report, so that a document with an array for each record cannot take all
+/// memory.
+const TABLES: usize = 1000;
 
 /// What has been found of the files so far.
 struct Inspection<'a> {
@@ -263,6 +289,7 @@ struct Inspection<'a> {
     file: usize,
     start: String,
     pages: Pages,
+    labels: Option<Proposals>,
 }
 
 impl Inspection<'_> {
@@ -285,8 +312,6 @@ impl Inspection<'_> {
         found: TableContents,
         key: Vec<Vec<KeyColumn>>,
     ) -> Result<usize> {
-        /// So that a document with an array for each record cannot take all memory.
-        const TABLES: usize = 1000;
         let at = self.tables.len();
         limit(at < TABLES, "tables of a file")?;
         self.levels.insert(level, at);
@@ -353,6 +378,13 @@ impl Inspection<'_> {
     #[cfg(feature = "pdf")]
     fn pdf(&mut self, bytes: Arc<Vec<u8>>) -> Result<()> {
         let settings = super::pdf_settings::pdf_settings(self.binding)?;
+        match settings.mode {
+            super::pdf_settings::PdfMode::Table => return self.pdf_tables(bytes, &settings),
+            super::pdf_settings::PdfMode::Document => {
+                return self.pdf_documents(bytes, &settings);
+            }
+            _ => {}
+        }
         let at = self.table(Vec::new(), TableContents::default())?;
         // Also a file without a page has them.
         let (names, columns): (Vec<_>, Vec<_>) = settings.mode.columns().unzip();
@@ -381,6 +413,178 @@ impl Inspection<'_> {
                 Ok(())
             })
         })
+    }
+
+    /// Report the documents of a PDF with the labels that the binding says something of, and
+    /// propose others.
+    #[cfg(feature = "pdf")]
+    fn pdf_documents(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        settings: &super::pdf_settings::PdfSettings,
+    ) -> Result<()> {
+        use super::by_column::DocumentsSeen;
+        let (limits, cancel) = (&self.policy.limits, self.cancel);
+        let has_values = self.policy.diagnostic_values;
+        let most = limits.anchor_rows.max(limits.component_rows);
+        let most = most.max(limits.lookup_rows);
+        let bytes = bytes::Bytes::from(Arc::unwrap_or_clone(bytes));
+        let (file, start) = (self.file, self.start.clone());
+        let at = self.table(Vec::new(), TableContents::default())?;
+        let mut documents = DocumentsSeen::new(settings, file - 1, limits, cancel);
+        let places = settings.mode.columns().map(|(name, _)| name);
+        let names: Vec<_> = places.chain(documents.names()).map(Some).collect();
+        let columns = self.columns(at, names.into_iter())?;
+        let add = |inspection: &mut Self, seen| -> Result<()> {
+            let (first, values): (usize, Vec<Option<String>>) = match seen {
+                None => return Ok(()),
+                Some(Ok(document)) => document,
+                Some(Err(error)) => {
+                    let error: Error = error;
+                    inspection.note(
+                        at,
+                        Note {
+                            code: "DOCUMENT_REFUSED",
+                            message: format!("{}. A run refuses it", error.message),
+                            remediation: error.remediation.unwrap_or_default(),
+                            places: Vec::new(),
+                        },
+                    );
+                    return Ok(());
+                }
+            };
+            let table = &mut inspection.tables[at];
+            limit(table.found.rows < most, "source row count")?;
+            let cells = columns.iter().zip(&values).filter_map(|(column, text)| {
+                let stored = Stored::Text;
+                let cell = text.as_deref().map(|text| Cell { stored, text });
+                Some(((*column)?, cell))
+            });
+            let place = || format!("{start}page:{} document:1", first + 1);
+            table.row(&cells.collect::<Vec<_>>(), &|_, _| None, &place);
+            Ok(())
+        };
+        super::by_column::look_at_pdf(bytes, file - 1, settings, limits, cancel, |page| {
+            let group = page.group();
+            let number = group.first;
+            self.pages.add(group, &|| format!("{start}page:{number}"));
+            if !settings.reads_page(number - 1) {
+                return Ok(());
+            }
+            let proposals = self.labels.get_or_insert_default();
+            // A page that has too many texts for this can still be read.
+            match page.propose(has_values, proposals, limits, cancel) {
+                Err(error) if error.code == "RESOURCE_LIMIT" => proposals.leave_out(),
+                proposed => proposed?,
+            }
+            let seen = documents.page(&page)?;
+            add(self, seen)
+        })?;
+        self.labels.get_or_insert_default();
+        let last = documents.end()?;
+        add(self, last)
+    }
+
+    /// Report the tables of a PDF, those with the same column names as one.
+    #[cfg(feature = "pdf")]
+    fn pdf_tables(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        settings: &super::pdf_settings::PdfSettings,
+    ) -> Result<()> {
+        use super::by_column::RowSeen;
+        /// How many places of tables are listed.
+        const DRAWN: usize = 1000;
+        let (policy, cancel) = (self.policy, self.cancel);
+        let limits = &policy.limits;
+        let most = limits.anchor_rows.max(limits.component_rows);
+        let most = most.max(limits.lookup_rows);
+        let bytes = bytes::Bytes::from(Arc::unwrap_or_clone(bytes));
+        let (file, start) = (self.file, self.start.clone());
+        let own: Vec<_> = settings.mode.columns().map(|(name, _)| name).collect();
+        let mut unlisted = 0;
+        super::by_column::look_at_pdf(bytes, file - 1, settings, limits, cancel, |page| {
+            let group = page.group();
+            let number = group.first;
+            self.pages.add(group, &|| format!("{start}page:{number}"));
+            page.tables(limits, cancel, |seen| {
+                let names = seen.names();
+                let level: Vec<_> = names
+                    .iter()
+                    .cloned()
+                    .map(Option::unwrap_or_default)
+                    .collect();
+                if !self.levels.contains_key(&level) && self.tables.len() == TABLES {
+                    unlisted += 1;
+                    return Ok(());
+                }
+                let at = self.table(level, TableContents::default())?;
+                let drawn = &mut self.tables[at].found.drawn;
+                match drawn.len() < DRAWN {
+                    true => drawn.push(seen.drawn()),
+                    false => unlisted += 1,
+                }
+                let all = own.iter().map(|name| Some(*name));
+                let columns = all.chain(names.iter().map(Option::as_deref));
+                let columns = self.columns(at, columns)?;
+                let is_said = self
+                    .binding
+                    .settings
+                    .contains_key(super::leave_out::LEAVE_OUT);
+                let table = &mut self.tables[at];
+                let left_out = is_said.then(|| table.found.left_out.get_or_insert(0));
+                let mut left_out = left_out.copied();
+                let on_page = format!("{start}page:{number} table:{}", seen.number());
+                // A table that goes on over several pages has the numbers of its first one.
+                let (page, own) = seen.origin();
+                let numbers = [file, page, own].map(|each| each.to_string());
+                let notes = seen.rows(|row, seen| {
+                    let (own, texts) = match seen {
+                        RowSeen::Record(own, texts) => (own, texts),
+                        RowSeen::LeftOut => {
+                            left_out = left_out.map(|count| count + 1);
+                            return Ok(());
+                        }
+                    };
+                    limit(table.found.rows < most, "source row count")?;
+                    let own = own.to_string();
+                    let places = numbers.iter().chain([&own]).map(|text| Some(text.as_str()));
+                    let cells = columns.iter().zip(places.chain(texts));
+                    let cells = cells.filter_map(|(column, text)| {
+                        let stored = Stored::Text;
+                        Some(((*column)?, text.map(|text| Cell { stored, text })))
+                    });
+                    let cells: Vec<_> = cells.collect();
+                    let place = || format!("{on_page} row:{row}");
+                    table.row(&cells, &|_, _| None, &place);
+                    table.watch_for_total(&cells, &place);
+                    Ok(())
+                })?;
+                table.found.left_out = left_out;
+                for (mut note, row) in notes {
+                    let place = format!("{on_page} row:{}", row + 1);
+                    let notes = &mut self.tables[at].found.notes;
+                    match notes.iter_mut().find(|other| other.code == note.code) {
+                        Some(other) if other.places.len() < PLACES => other.places.push(place),
+                        Some(_) => {}
+                        None => {
+                            note.places.push(place);
+                            notes.push(note);
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })?;
+        if unlisted > 0 {
+            self.note(0, Note {
+                code: "TABLES_NOT_LISTED",
+                message: format!("{unlisted} more tables are not listed"),
+                remediation: "Look at some of the pages with pages, or at one table of each with table_index.".into(),
+                places: Vec::new(),
+            });
+        }
+        Ok(())
     }
 
     fn csv(&mut self, bytes: Arc<Vec<u8>>) -> Result<()> {

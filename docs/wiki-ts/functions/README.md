@@ -15,7 +15,7 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
 | [`xlsx`](#xlsx) | `xlsx(path, {sheet?, range?, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind one worksheet (by name or 1-based position), named range, or Excel table (or omit both for `inspect()`). |
 | [`sqlite`](#sqlite) | `sqlite(path, {table?, timezone?}?)` | Bind one ordinary rowid table of a SQLite database (or omit `table` for `inspect()`). |
-| [`pdf`](#pdf) | `pdf(path, {mode, ocr, fieldBboxes?, units?})` | *(Experimental)* Bind the words, lines or blocks of PDF files. |
+| [`pdf`](#pdf) | `pdf(path, {mode, ocr, ...})` | *(Experimental)* Bind the words, lines, blocks, table rows or labels of PDF files. |
 | [`parquet`](#parquet) | `parquet(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Parquet file(s). |
 | [`arrow`](#arrow) | `arrow(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Arrow IPC file(s) or streams. |
 | [`postgres`](#postgres) | `postgres(socket, {database, user, table, schema?, timezone?, sslmode?, passwordEnv?})` | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
@@ -317,25 +317,73 @@ const dbInfo = await rsp.inspect(rsp.sqlite('sales.sqlite'));
 ### `pdf`
 
 ```ts
-type PdfOptions = {
-  mode: 'words' | 'lines' | 'blocks';
+type PdfText = {
   ocr: 'never';
   fieldBboxes?: boolean;
   units?: 'points' | 'normalized';
 };
+type Continuation = 'none' | 'repeated_header' | 'same_columns';
+type TableStrategy = 'lines' | 'lines_strict' | 'text' | 'explicit';
+type PdfTableOptions = PdfText & {
+  mode: 'table';
+  headerRow?: number;
+  headerRows?: number;
+  columns?: readonly (string | null)[];
+  repeatedColumns?: readonly string[];
+  wrappedColumns?: readonly string[];
+  leaveOut?: LeaveOut;
+  continuation?: Continuation;
+  stopAt?: LeaveOut;
+  pages?: readonly (number | string)[];
+  tableIndex?: number;
+  crop?: Box;
+  withinBbox?: Box;
+  outsideBbox?: Box;
+  verticalStrategy?: TableStrategy;
+  horizontalStrategy?: TableStrategy;
+  explicitVerticalLines?: readonly Length[];
+  explicitHorizontalLines?: readonly Length[];
+  snapTolerance?: Length;
+  joinTolerance?: Length;
+  intersectionTolerance?: Length;
+  edgeMinLength?: Length;
+} & Formats;
+type LabelDirection = 'right' | 'below' | 'left' | 'above';
+type LabelRule = {
+  direction?: LabelDirection;
+  text?: string | readonly string[]; // or regex, and not both
+  regex?: string;
+  box?: Box;
+  lines?: number;
+  stopAt?: string;
+  valueRegex?: string;
+  take?: 'only' | 'first' | 'last';
+};
+type PdfDocumentOptions = PdfText & {
+  mode: 'document';
+  labels?: {readonly [label: string]: LabelDirection | LabelRule};
+  startsAt?: string;
+  pages?: readonly (number | string)[];
+  crop?: Box;
+  withinBbox?: Box;
+  outsideBbox?: Box;
+} & Formats;
+type PdfOptions = PdfTableOptions | PdfDocumentOptions | PdfText & {mode: 'words' | 'lines' | 'blocks'};
 
 rsp.pdf(path: Files, options: PdfOptions): Binding
 ```
 
-*(Experimental)* Reads the words, lines or blocks of one or more PDF files. Each is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how they are put together and what is refused.
+*(Experimental)* Reads the words, lines or blocks of one or more PDF files, the rows of their tables, or whole documents with the values of their labels. Each is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how they are put together and what is refused.
 
 #### Arguments
 
 - **`path`** *(required)*: Path to a PDF file, or a list of paths read as one source. The column `file` tells their records apart. See [Several files](../../pdf.md#several-files).
-- **`options.mode`** *(required)*: What each record is: `'words'`, `'lines'` or `'blocks'`. A line goes across all columns of text on the page.
+- **`options.mode`** *(required)*: What each record is: `'words'`, `'lines'`, `'blocks'`, `'table'` for the rows of [tables](../../pdf.md#tables), or `'document'` for the [labels](../../pdf.md#documents-with-labels) of a whole file. A line goes across all columns of text on the page.
 - **`options.ocr`** *(required)*: `'never'`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`options.fieldBboxes`** *(optional, default `true`)*: Whether [evidence](../classes/run.md#evidence) has `field_locations`, which says where on the page each field comes from. `false` takes less memory.
 - **`options.units`** *(optional, default `'points'`)*: `'points'` gives places in points from the top left of the visible page, with 2 decimal places. `'normalized'` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
+
+[PDF sources](../../pdf.md) explains the others, which are for [tables](../../pdf.md#tables) or [documents](../../pdf.md#documents-with-labels). A `Length` is a whole number or the text of a decimal, such as `'2.5'`.
 
 A scan that was made searchable holds its words as invisible text. That is left out, so such a file gives no records and **no error**.
 
@@ -343,6 +391,18 @@ A scan that was made searchable holds its words as invisible text. That is left 
 
 ```ts
 const words = rsp.pdf('invoice.pdf', {mode: 'words', ocr: 'never'});
+const lines = rsp.pdf('orders.pdf', {
+  mode: 'table', ocr: 'never', headerRows: 2, repeatedColumns: ['Order'], leaveOut: {Order: {starts_with: 'Subtotal'}},
+});
+const withoutLines = rsp.pdf('invoice.pdf', {
+  mode: 'table', ocr: 'never', verticalStrategy: 'text', horizontalStrategy: 'text', wrappedColumns: ['Description'],
+});
+const overPages = rsp.pdf('orders.pdf', {
+  mode: 'table', ocr: 'never', continuation: 'same_columns', stopAt: {Order: 'Total'},
+});
+const invoices = rsp.pdf('invoice.pdf', {
+  mode: 'document', ocr: 'never', labels: {'Bill to': 'below', Notes: {direction: 'below', lines: 3}},
+});
 ```
 
 ---
@@ -474,16 +534,17 @@ rsp.inspect(
 
 #### Returns
 
-`Promise<Contents>` with `{adapter, files: bigint, tables: TableContents[]}`. For PDF files it also has `pages`, which says [what the pages are](../../pdf.md#see-what-a-file-has): how large, and whether each has text or only images.
+`Promise<Contents>` with `{adapter, files: bigint, tables: TableContents[]}`. For PDF files it also has `pages`, which says [what the pages are](../../pdf.md#see-what-a-file-has): how large, and whether each has text or only images. For PDF files that are read as documents, `labels` has the texts that can be labels.
 
 | `TableContents` Field | Description |
 | --- | --- |
 | `sheet`, `table`, `arrays` | Worksheet name, database table name, or JSON array pointer chain (`[]` for document root). |
 | `ranges` | Named ranges and Excel tables on a worksheet (omitted when none). |
+| `drawn` | `DrawnTable[]`: where the tables of PDF files are that have these columns (at most 1,000). |
 | `rows`, `left_out` | Record count (`bigint`) and count of rows skipped by `leaveOut`. |
 | `columns` | Array of `ColumnContents`: `name`, `reads_as` (ordered `Reading[]` with `{type, date_format?, number_format?, excel_dates?, decimal_quantization?}`), `nearly` (type matching >= 80% when only text reads all), `stored` (storage-class counts, omitted for CSV and PDF), `blank`, `distinct`, and optional `samples`. |
 | `key` | `{unique, repeated, blank, places}` when every column of `settings.key` exists on the table. |
-| `notes` | Warnings (`POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `SCHEMA_ONLY`), each with `{code, message, remediation, places?}`. |
+| `notes` | Warnings (`POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `TEXTS_TOUCH`, `TEXT_BESIDE_TABLE`, `ONE_TEXT_IN_ROW`, `HEADINGS_PROPOSED`, `TEXT_BELOW_TABLE`, `LABELS_PROPOSED`, `ONLY_LABELS_WITH_COLON`, `LABELS_NOT_LISTED`, `DOCUMENT_REFUSED`, `SCHEMA_ONLY`), each with `{code, message, remediation, places?}`. |
 
 #### Example
 

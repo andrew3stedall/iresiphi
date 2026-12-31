@@ -1,6 +1,13 @@
-//! The settings of a PDF binding, and the columns that a PDF has. This is always compiled,
+//! The settings of a PDF binding, and the columns that a PDF has. `table_settings.rs` has those
+//! that are only for tables, and `label_settings.rs` those for the labels of a document. This is always compiled,
 //! so that a build that cannot read PDF files says so.
-use super::err;
+use super::{
+    err,
+    formats::Formats,
+    label_settings::{DOCUMENT_SETTINGS, DocumentSettings, LABELS, LabelRule},
+    page_area::PageArea,
+    table_settings::{Naming, TABLE_SETTINGS, TableSettings},
+};
 use crate::columns::PageUnits;
 use crate::model::*;
 use crate::names::names;
@@ -11,7 +18,8 @@ const MODE: &str = "mode";
 const OCR: &str = "ocr";
 const FIELD_BBOXES: &str = "field_bboxes";
 const UNITS: &str = "units";
-pub(super) const PDF_SETTINGS: &[&str] = &[MODE, OCR, FIELD_BBOXES, UNITS];
+/// The settings that every mode has.
+const PDF_SETTINGS: &[&str] = &[MODE, OCR, FIELD_BBOXES, UNITS];
 
 names! {
     /// What each record of a PDF is.
@@ -19,6 +27,10 @@ names! {
         Words = "words",
         Lines = "lines",
         Blocks = "blocks",
+        /// The rows of the tables.
+        Table = "table",
+        /// A whole document, with the values of its labels.
+        Document = "document",
     }
 }
 
@@ -29,19 +41,24 @@ impl PdfMode {
             Self::Words => " word:",
             Self::Lines => " line:",
             Self::Blocks => " block:",
+            Self::Table => " row:",
+            Self::Document => " document:",
         }
     }
 
     /// Whether a record has `column`. A block has no one line, and neither has one word.
     fn has(self, column: PdfColumn) -> bool {
+        use PdfColumn::{File, LastPage, Line, Page, Row, Table, Word};
         match self {
-            Self::Words => true,
-            Self::Lines => column != PdfColumn::Word,
-            Self::Blocks => !matches!(column, PdfColumn::Word | PdfColumn::Line),
+            Self::Words => !matches!(column, LastPage | Table | Row),
+            Self::Lines => !matches!(column, LastPage | Table | Row | Word),
+            Self::Blocks => !matches!(column, LastPage | Table | Row | Word | Line),
+            Self::Document => matches!(column, File | Page | LastPage),
+            Self::Table => matches!(column, File | Page | Table | Row),
         }
     }
 
-    /// The columns of a record, with their names.
+    /// The columns of a record, with their names. A table has its own besides.
     pub(super) fn columns(self) -> impl Iterator<Item = (&'static str, PdfColumn)> {
         let all = PDF_COLUMNS.into_iter();
         all.filter(move |(_, column)| self.has(*column))
@@ -62,12 +79,17 @@ pub(super) struct PdfAcquisition {
     pub(super) ocr: PdfOcr,
 }
 
-/// What a word, line or block has. A recipe reads each by its name.
+/// What a word, line, block or row of a table has. A recipe reads each by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PdfColumn {
     /// Which file of the source it is in.
     File,
     Page,
+    /// The last page of a document, which starts on the other one.
+    LastPage,
+    /// The number of its table on the page, and of its row in that.
+    Table,
+    Row,
     Block,
     Line,
     Word,
@@ -78,9 +100,12 @@ pub(super) enum PdfColumn {
     Origin,
 }
 
-const PDF_COLUMNS: [(&str, PdfColumn); 12] = [
+const PDF_COLUMNS: [(&str, PdfColumn); 15] = [
     ("file", PdfColumn::File),
     ("page", PdfColumn::Page),
+    ("last_page", PdfColumn::LastPage),
+    ("table", PdfColumn::Table),
+    ("row", PdfColumn::Row),
     ("block_id", PdfColumn::Block),
     ("line_id", PdfColumn::Line),
     ("word_id", PdfColumn::Word),
@@ -95,24 +120,50 @@ const PDF_COLUMNS: [(&str, PdfColumn); 12] = [
 
 /// What a binding says about how a PDF is read. It always reads the text that the file itself
 /// has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PdfSettings {
     pub(super) mode: PdfMode,
     pub(super) acquisition: PdfAcquisition,
     /// Whether each record keeps where on the page it is, for the evidence.
     pub(super) field_bboxes: bool,
     pub(super) units: PageUnits,
+    /// How tables are found and read, in the mode that does.
+    pub(super) tables: Option<TableSettings>,
+    /// How labels are found and read, in the mode that does.
+    pub(super) documents: Option<DocumentSettings>,
 }
 
 impl PdfSettings {
+    /// The pages that are read, where the mode lets the binding say so.
+    fn area(&self) -> Option<&PageArea> {
+        let tables = self.tables.as_ref().map(|tables| &tables.area);
+        tables.or_else(|| self.documents.as_ref().map(|documents| &documents.area))
+    }
+
+    /// Whether the page at a position is read.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+    pub(super) fn reads_page(&self, page: usize) -> bool {
+        self.area().is_none_or(|area| area.reads_page(page))
+    }
+
+    /// The last page that a file must have.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+    pub(super) fn last_page(&self) -> usize {
+        self.area().map_or(0, PageArea::last_page)
+    }
+
     /// All settings, with those that the binding leaves out.
-    pub(super) fn describe(self) -> [(&'static str, Json); 4] {
-        [
+    pub(super) fn describe(&self) -> Vec<(&'static str, Json)> {
+        let mut all = vec![
             (MODE, json!(self.mode)),
             (OCR, json!(self.acquisition.ocr)),
             (FIELD_BBOXES, json!(self.field_bboxes)),
             (UNITS, json!(self.units)),
-        ]
+        ];
+        let tables = self.tables.iter().flat_map(TableSettings::describe);
+        all.extend(tables.cloned());
+        let documents = self.documents.iter().flat_map(DocumentSettings::describe);
+        all.extend(documents.cloned());
+        all
     }
 }
 
@@ -137,11 +188,18 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
     check_feature()?;
     let invalid = |message: String| err("INVALID_BINDING", message);
     let settings = &binding.settings;
-    if let Some(key) = settings.keys().find(|k| !PDF_SETTINGS.contains(&&***k)) {
+    let known = [PDF_SETTINGS, TABLE_SETTINGS, DOCUMENT_SETTINGS].concat();
+    if let Some(key) = settings.keys().find(|key| !known.contains(&key.as_str())) {
+        let mut names: Vec<&str> = Vec::with_capacity(known.len());
+        for key in known {
+            if !names.contains(&key) {
+                names.push(key);
+            }
+        }
         return Err(
             invalid(format!("unsupported pdf setting {key}")).with_remediation(format!(
                 "Remove the setting, or correct its name. A PDF binding has {}.",
-                PDF_SETTINGS.join(", ")
+                names.join(", ")
             )),
         );
     }
@@ -151,6 +209,22 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
         let known = known.collect::<Vec<_>>().join(", ");
         invalid(format!("a PDF binding must set mode to one of {known}"))
     })?;
+    let only = [
+        (PdfMode::Table, TABLE_SETTINGS),
+        (PdfMode::Document, DOCUMENT_SETTINGS),
+    ];
+    let is_of_mode = |key: &str| {
+        PDF_SETTINGS.contains(&key)
+            || (only.iter()).any(|(own, keys)| *own == mode && keys.contains(&key))
+    };
+    if let Some(key) = settings.keys().find(|key| !is_of_mode(key)) {
+        let modes = only.iter().filter(|(_, keys)| keys.contains(&key.as_str()));
+        let modes: Vec<_> = modes.map(|(own, _)| format!("\"{own}\"")).collect();
+        return Err(invalid(format!(
+            "{key} is only for mode {}, and this is {mode}",
+            modes.join(" or ")
+        )));
+    }
     let field_bboxes = match settings.get(FIELD_BBOXES) {
         None => true,
         Some(Json::Bool(keeps)) => *keeps,
@@ -183,11 +257,158 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
         acquisition: PdfAcquisition { ocr },
         field_bboxes,
         units,
+        tables: match mode {
+            PdfMode::Table => Some(TableSettings::from_binding(binding, units)?),
+            _ => None,
+        },
+        documents: match mode {
+            PdfMode::Document => {
+                let is_place = |name: &str| mode.columns().any(|(known, _)| known == name);
+                Some(DocumentSettings::from_binding(binding, units, is_place)?)
+            }
+            _ => None,
+        },
+    })
+}
+
+/// What each field of a source reads, in the order of the fields.
+#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+pub(super) enum PdfFields {
+    OfText(Vec<PdfColumn>),
+    OfTables(Vec<TableField>),
+    OfDocuments(DocumentFields),
+}
+
+/// What the fields of a document read.
+#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+pub(super) struct DocumentFields {
+    /// For each field the position of its label, or the place of the record.
+    pub(super) fields: Vec<std::result::Result<usize, PdfColumn>>,
+    /// Each label once.
+    pub(super) labels: Vec<Sought>,
+    /// The position of the one that starts another document in the same file.
+    pub(super) starts_at: Option<usize>,
+}
+
+/// A label that is looked for.
+#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+pub(super) struct Sought {
+    pub(super) name: String,
+    pub(super) rule: LabelRule,
+    /// Whether a field takes any text of it, so that a wrong one would not be noticed.
+    pub(super) is_text: bool,
+}
+
+/// What a field reads of a table.
+#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+pub(super) enum TableField {
+    /// The column with this name.
+    Named(String),
+    /// Where the record is, under this name.
+    Place(&'static str, PdfColumn),
+}
+
+/// What the fields of `source` read. Also checks what the binding says of their formats, which
+/// needs the recipe.
+pub(super) fn pdf_fields(
+    source: &Source,
+    binding: &Binding,
+    settings: &PdfSettings,
+) -> Result<PdfFields> {
+    if let Some(documents) = &settings.documents {
+        Formats::from_binding(source, binding)?;
+        return document_fields(source, documents).map(PdfFields::OfDocuments);
+    }
+    let Some(tables) = &settings.tables else {
+        return pdf_columns(source, settings.mode).map(PdfFields::OfText);
+    };
+    Formats::from_binding(source, binding)?;
+    let fields = source.projection.fields.iter().map(|(name, field)| {
+        let path = column(Adapter::Pdf, field);
+        let places = settings.mode.columns();
+        if let Some((known, place)) = places.into_iter().find(|(known, _)| *known == path) {
+            return Ok(TableField::Place(known, place));
+        }
+        if let Naming::Columns(names) = &tables.naming
+            && !names.iter().flatten().any(|known| known == path)
+        {
+            return Err(err(
+                "INVALID_PROJECTION",
+                format!("field {name} reads {path}, which is not one of the columns that the binding names"),
+            )
+            .with_remediation("Name the column in columns of the binding, at its position in the table."));
+        }
+        Ok(TableField::Named(path.to_owned()))
+    });
+    fields.collect::<Result<_>>().map(PdfFields::OfTables)
+}
+
+/// The labels that the binding itself says something of, which are all that is known without a
+/// recipe. Each is read as text.
+#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+pub(super) fn labels_of(documents: &DocumentSettings) -> DocumentFields {
+    let own = documents.labels.keys();
+    let starts = documents.starts_at.iter();
+    let starts = starts.filter(|name| !documents.labels.contains_key(*name));
+    let labels = own.chain(starts).map(|name| Sought {
+        name: name.clone(),
+        rule: documents.rule(name),
+        is_text: true,
+    });
+    let labels: Vec<_> = labels.collect();
+    let is_start = |label: &Sought| Some(&label.name) == documents.starts_at.as_ref();
+    DocumentFields {
+        fields: Vec::new(),
+        starts_at: labels.iter().position(is_start),
+        labels,
+    }
+}
+
+fn document_fields(source: &Source, documents: &DocumentSettings) -> Result<DocumentFields> {
+    let mut labels: Vec<Sought> = Vec::new();
+    let mut fields = Vec::new();
+    let mut label = |name: &str, is_text: bool| {
+        if let Some(at) = labels.iter().position(|label| label.name == name) {
+            labels[at].is_text |= is_text;
+            return at;
+        }
+        labels.push(Sought {
+            name: name.to_owned(),
+            rule: documents.rule(name),
+            is_text,
+        });
+        labels.len() - 1
+    };
+    for field in source.projection.fields.values() {
+        let path = column(Adapter::Pdf, field);
+        let place = PdfMode::Document
+            .columns()
+            .find(|(known, _)| *known == path);
+        fields.push(match place {
+            Some((_, place)) => Err(place),
+            None => Ok(label(path, field.data_type == Type::String)),
+        });
+    }
+    let starts_at = documents.starts_at.as_deref().map(|name| label(name, true));
+    let is_read = |name: &&String| labels.iter().any(|label| label.name == **name);
+    if let Some(name) = documents.labels.keys().find(|name| !is_read(name)) {
+        return Err(err(
+            "INVALID_BINDING",
+            format!("{LABELS} has {name}, which no field reads"),
+        )
+        .with_remediation(
+            "Write it as the field of the recipe does. How the page writes it goes in text.",
+        ));
+    }
+    Ok(DocumentFields {
+        fields,
+        labels,
+        starts_at,
     })
 }
 
 /// The column that each field of `source` reads, when each record is one of `mode`.
-pub(super) fn pdf_columns(source: &Source, mode: PdfMode) -> Result<Vec<PdfColumn>> {
+fn pdf_columns(source: &Source, mode: PdfMode) -> Result<Vec<PdfColumn>> {
     let fields = source.projection.fields.iter();
     let columns = fields.map(|(name, field)| {
         let path = column(Adapter::Pdf, field);

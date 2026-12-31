@@ -20,10 +20,12 @@ mod files;
 mod formats;
 mod identities;
 mod json;
+mod label_settings;
 mod leave_out;
 mod loading;
 mod materialize;
 mod ndjson;
+mod page_area;
 mod parquet_int96;
 mod pdf_settings;
 mod postgres;
@@ -35,6 +37,7 @@ mod snapshots;
 #[cfg(feature = "snowflake")]
 mod snowflake;
 mod sqlite;
+mod table_settings;
 mod values;
 mod xlsx;
 mod xlsx_package;
@@ -45,8 +48,8 @@ mod xlsx_values;
 #[cfg(test)]
 pub(crate) use column_rows::in_columns;
 pub use contents::{Contents, inspect, inspect_with_cancel};
-pub use contents_pages::{PageContent, PageGroup, PdfPages};
-pub use contents_table::{ColumnContents, KeyContents, Note, TableContents};
+pub use contents_pages::{PageContent, PageGroup, PdfPages, ProposedLabel};
+pub use contents_table::{ColumnContents, DrawnTable, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
 pub(crate) use pdf_settings::check_pdf_binding;
 pub use readings::{Nearly, Reading, Stored};
@@ -107,6 +110,12 @@ pub struct SourceRead {
     /// Distinct input column names that no declared field reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_columns: Option<UnreadColumns>,
+    /// The tables of PDF files, when their rows are the records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tables: Option<TablesRead>,
+    /// The labels of PDF files, when each record is a document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<LabelsRead>,
     /// Rows that were not read as records, when the binding declares any to leave out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<usize>,
@@ -139,6 +148,93 @@ pub struct UnreadColumns {
     /// The count is a lower bound when the bounded name collection filled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+}
+
+/// How many tables of PDF files were read.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct TablesRead {
+    pub read: usize,
+    /// Those that do not have the columns that are read, and are not as wide as those that do.
+    pub passed_over: usize,
+    /// The lines of text below tables without lines between their rows, which are not read. Not
+    /// given for other tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines_below: Option<usize>,
+    /// How many parts on later pages were joined to the tables that they go on with. This and
+    /// the three after it are only given where the binding joins tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_parts: Option<usize>,
+    /// How many of those parts had the column names again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeated_headers: Option<usize>,
+    /// How many rows had the rest of their text on the next page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_rows: Option<usize>,
+    /// The lines of text above parts without column names, which are not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines_above: Option<usize>,
+    /// How many tables ended where the binding says, and how many rows from there on were not
+    /// read. Only given where the binding says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_rows: Option<usize>,
+}
+
+impl TablesRead {
+    pub(crate) fn and(self, other: Self) -> Self {
+        let sum = |own: Option<usize>, other: Option<usize>| match (own, other) {
+            (None, None) => None,
+            _ => Some(own.unwrap_or(0) + other.unwrap_or(0)),
+        };
+        Self {
+            read: self.read + other.read,
+            passed_over: self.passed_over + other.passed_over,
+            lines_below: sum(self.lines_below, other.lines_below),
+            continued_parts: sum(self.continued_parts, other.continued_parts),
+            repeated_headers: sum(self.repeated_headers, other.repeated_headers),
+            joined_rows: sum(self.joined_rows, other.joined_rows),
+            lines_above: sum(self.lines_above, other.lines_above),
+            stopped: sum(self.stopped, other.stopped),
+            stopped_rows: sum(self.stopped_rows, other.stopped_rows),
+        }
+    }
+}
+
+/// What was found of each label that a source reads, by its name.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct LabelsRead(pub std::collections::BTreeMap<String, LabelRead>);
+
+/// How often a label was found.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct LabelRead {
+    pub found: usize,
+    /// How many documents do not have it.
+    pub missing: usize,
+    /// How many of those found have no value.
+    pub without_value: usize,
+    /// Texts that start with the label and go on like a sentence, in documents where it is set
+    /// off from its value elsewhere. They are not read.
+    pub passed_over: usize,
+    /// The lines that go on below or above the values, and are not read.
+    pub more_lines: usize,
+}
+
+impl LabelsRead {
+    pub(crate) fn and(mut self, other: Self) -> Self {
+        for (name, other) in other.0 {
+            let own = self.0.entry(name).or_default();
+            *own = LabelRead {
+                found: own.found + other.found,
+                missing: own.missing + other.missing,
+                without_value: own.without_value + other.without_value,
+                passed_over: own.passed_over + other.passed_over,
+                more_lines: own.more_lines + other.more_lines,
+            };
+        }
+        self
+    }
 }
 
 /// What was read of one file of a source that has several.

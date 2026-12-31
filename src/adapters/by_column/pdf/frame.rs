@@ -1,6 +1,7 @@
 //! Where a page shows its content: the visible part of the paper, how it is turned and scaled,
 //! and how a place on it becomes the edges of a record. The library has this too, but in `f32`,
 //! without the user unit, and with a guess in place of a box that is missing or broken.
+use super::super::super::page_area::{IN_ONE, Length};
 use super::invalid;
 use crate::columns::PageUnits;
 use crate::model::Result;
@@ -12,6 +13,7 @@ use hayro_syntax::object::{Array, Dict, Object};
 /// and pages that look the same can reach a place by different calculations, so without this
 /// the last digit that a record has, and which text comes first, could differ between them.
 const TICKS: f64 = 10_000.0;
+pub(super) const TICKS_IN_POINT: i64 = TICKS as i64;
 
 /// `value` at the nearest place that is kept.
 pub(super) fn snap(value: f64) -> f64 {
@@ -23,6 +25,16 @@ pub(super) fn snap(value: f64) -> f64 {
     } else {
         value
     }
+}
+
+/// `value` as a count of the places that are kept.
+pub(super) fn ticks(value: f64) -> i64 {
+    (value * TICKS).round() as i64
+}
+
+/// The place that is so many of them from the start.
+pub(super) fn from_ticks(ticks: i64) -> f64 {
+    ticks as f64 / TICKS
 }
 
 pub(super) fn snap_point(point: Point) -> Point {
@@ -203,6 +215,45 @@ impl Frame {
     pub(super) fn visible(&self) -> Rect {
         let [width, height] = self.sides.map(|side| side as f64 / TICKS);
         Rect::new(0.0, 0.0, width, height)
+    }
+
+    /// The edges of a box that a binding gives in `units`, in the places that are kept.
+    pub(super) fn ticks_of(&self, edges: [Length; 4], units: PageUnits) -> [i64; 4] {
+        let [width, height] = self.sides;
+        let counted = |Length(length): Length, side: i64| {
+            let one = match units {
+                PageUnits::Points => TICKS as i64,
+                PageUnits::Normalized => side,
+            };
+            // Both fit easily: a side has fewer than 2^48 of them, and a length 2^51.
+            let whole = i128::from(length) * i128::from(one);
+            ((whole + i128::from(IN_ONE / 2)) / i128::from(IN_ONE)) as i64
+        };
+        let [x0, y0, x1, y1] = edges;
+        [
+            counted(x0, width),
+            counted(y0, height),
+            counted(x1, width),
+            counted(y1, height),
+        ]
+    }
+
+    /// The places that divide the columns, or the rows when they are level, which a binding gives
+    /// in `units`. None when they are not on the page, or two of them are one there.
+    pub(super) fn guides(
+        &self,
+        places: &[Length],
+        is_level: bool,
+        units: PageUnits,
+    ) -> Option<Vec<i64>> {
+        let places = places.iter().map(|place| {
+            let [x, y, ..] = self.ticks_of([*place; 4], units);
+            if is_level { y } else { x }
+        });
+        let places: Vec<i64> = places.collect();
+        let side = self.sides[usize::from(is_level)];
+        let is_on_page = places.last().is_none_or(|last| *last <= side);
+        (is_on_page && places.is_sorted_by(|a, b| a < b)).then_some(places)
     }
 
     /// The width and height of the visible area, as the edges of records in points count them.

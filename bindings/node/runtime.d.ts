@@ -100,12 +100,20 @@ export interface ColumnContents {
 }
 /** Something a run would refuse or might misread, and the setting for it. */
 export interface Note {code: string; message: string; remediation: string; places?: string[]}
+/** A table on a page of a PDF: the numbers of its file, page and place on the page, from 1, and how large it is. */
+export interface DrawnTable {
+  file: bigint; page: bigint; table: bigint; rows: bigint; columns: bigint;
+  /** Its left, top, right and bottom edges, in the `units` of the binding. */
+  bbox: string[];
+}
 export interface TableContents {
   sheet?: string; table?: string;
   /** The named ranges and tables on a sheet, each of which `xlsx` takes as `range`. */
   ranges?: string[];
   /** The arrays that lead to the records of a JSON level, from the outermost in, as `nested` takes them. */
   arrays?: string[];
+  /** Where the tables of PDF files are that have these columns. Only the first 1,000. */
+  drawn?: DrawnTable[];
   rows: bigint; left_out?: bigint; columns: ColumnContents[];
   key?: {columns: string[]; unique: boolean; blank: bigint; repeated: bigint; places: string[]};
   notes: Note[];
@@ -128,10 +136,20 @@ export interface PageGroup {
 export interface PdfPages {
   count: bigint; content: {[kind in PageContent]?: bigint}; invisible_text: bigint; groups: PageGroup[];
 }
+/** A text of PDF documents that can be a label with a value. */
+export interface ProposedLabel {
+  name: string;
+  /** How many places have it. */
+  found: bigint;
+  /** What is beside it and below it, where the policy sets `diagnostic_values`. */
+  right?: string; below?: string;
+}
 export interface Contents {
   adapter: Binding['adapter']; files: bigint;
   /** Only for PDF files. */
   pages?: PdfPages;
+  /** Only for PDF files that are read as documents, and only the first 1,000. */
+  labels?: ProposedLabel[];
   tables: TableContents[];
 }
 /**

@@ -70,8 +70,8 @@ job_rust() {
   # The same tests with even small files and few lines split over several threads.
   IRESIPHI_COLUMNS=split cargo test --locked --all-targets
   # What PDF files need is optional, and nothing above compiles it.
-  cargo test --locked --features pdf --lib --test pdf --test pdf_files --test pdf_hostile --test pdf_inspect --test pdf_modes --test pdf_pages --test pdf_parity
-  IRESIPHI_COLUMNS=split cargo test --locked --features pdf --test pdf --test pdf_files --test pdf_hostile --test pdf_inspect --test pdf_modes --test pdf_pages --test pdf_parity
+  cargo test --locked --features pdf --lib --test pdf --test pdf_documents --test pdf_files --test pdf_hostile --test pdf_inspect --test pdf_long_tables --test pdf_modes --test pdf_pages --test pdf_parity --test pdf_tables --test pdf_text_tables
+  IRESIPHI_COLUMNS=split cargo test --locked --features pdf --test pdf --test pdf_documents --test pdf_files --test pdf_hostile --test pdf_inspect --test pdf_long_tables --test pdf_modes --test pdf_pages --test pdf_parity --test pdf_tables --test pdf_text_tables
   # --all-targets leaves out the examples in doc comments.
   cargo test --locked --doc
   python3 scripts/third_party_notices.py --check

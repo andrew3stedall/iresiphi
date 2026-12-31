@@ -193,11 +193,22 @@ export interface Note {
   places?: string[];
 }
 
+// A table on a page of a PDF
+export interface DrawnTable {
+  file: bigint;
+  page: bigint;
+  table: bigint;
+  rows: bigint;
+  columns: bigint;
+  bbox: string[];
+}
+
 export interface TableContents {
   sheet?: string;
   table?: string;
   ranges?: string[];
   arrays?: string[];
+  drawn?: DrawnTable[]; // only for tables of PDF files
   rows: bigint;
   left_out?: bigint;
   columns: ColumnContents[];
@@ -227,10 +238,19 @@ export interface PdfPages {
   groups: PageGroup[];
 }
 
+// A text of PDF documents that can be a label
+export interface ProposedLabel {
+  name: string;
+  found: bigint;
+  right?: string; // only with diagnostic_values
+  below?: string;
+}
+
 export interface Contents {
   adapter: string;
   files: bigint;
   pages?: PdfPages; // only for PDF files
+  labels?: ProposedLabel[]; // only for PDF files that are read as documents
   tables: TableContents[];
 }
 ```

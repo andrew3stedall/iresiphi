@@ -1,31 +1,105 @@
 //! The records that one source makes of the words on the pages of a PDF: its words, lines or
-//! blocks. The words are the same for every source, and what each keeps of them is its own.
+//! blocks, or with `table_records.rs` the rows of its tables. What a page shows is the same for
+//! every source, and what each keeps of it is its own.
 use super::super::super::{
     budgets::limit,
     loading::Panic,
-    pdf_settings::{PdfColumn, PdfMode, PdfSettings},
+    pdf_settings::{PdfColumn, PdfFields, PdfMode, PdfSettings},
 };
 use super::super::Checked;
 use super::super::one_by_one::{After, OneByOne, Wrong};
-use super::super::pieces::Scanned;
+use super::super::pieces::{Failure, Scanned};
 use super::super::takes::{Take, boxed};
+use super::document::Seen;
+use super::documents;
 use super::frame::Frame;
+use super::going_on::Going;
+use super::invalid;
+use super::table_records::{Reads, Tally};
+use super::tables::Found;
 use super::words::Word;
 use crate::columns::{Form, PageUnits, Part, Region};
 use crate::model::*;
 use std::borrow::Cow;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// What a source reads of a PDF.
 pub(super) struct Wanted {
     pub(super) settings: PdfSettings,
     /// What each of its fields reads.
-    pub(super) columns: Vec<PdfColumn>,
+    pub(super) fields: PdfFields,
     /// The position of the file in the source.
     pub(super) file: usize,
     /// The most records that the source may have.
     pub(super) most: usize,
     /// The most bytes that a value may have.
     pub(super) longest: usize,
+}
+
+impl Wanted {
+    /// How it reads tables, if it does.
+    pub(super) fn reads(&self) -> Option<Reads<'_>> {
+        let PdfFields::OfTables(fields) = &self.fields else {
+            return None;
+        };
+        Some(Reads {
+            settings: &self.settings,
+            tables: self.settings.tables.as_ref()?,
+            fields,
+            file: self.file,
+            most: self.most,
+        })
+    }
+
+    /// How it reads the labels of documents, if it does.
+    pub(super) fn reads_documents(&self) -> Option<documents::Reads<'_>> {
+        let PdfFields::OfDocuments(fields) = &self.fields else {
+            return None;
+        };
+        Some(documents::Reads {
+            settings: self.settings.documents.as_ref()?,
+            fields,
+            file: self.file,
+            field_bboxes: self.settings.field_bboxes,
+            units: self.settings.units,
+        })
+    }
+
+    /// Whether what it reads of a page depends on the page before.
+    pub(super) fn joins(&self) -> bool {
+        self.reads().is_some_and(|reads| reads.joins()) || self.reads_documents().is_some()
+    }
+
+    /// What it finds by itself on the page at a position, before the pages are put together.
+    pub(super) fn find(
+        &self,
+        page: usize,
+        seen: &Seen,
+        limits: &Limits,
+        cancel: &AtomicBool,
+    ) -> OfPage {
+        if let Some(reads) = self.reads_documents() {
+            return OfPage::Labels(reads.find(page, seen, limits, cancel));
+        }
+        let reads = self.reads().expect("it reads tables");
+        OfPage::Tables(reads.find(seen, limits, cancel))
+    }
+}
+
+/// What a page has for a source that takes the pages one after another.
+pub(super) enum OfPage {
+    Tables(Result<Found>),
+    Labels(Result<documents::OnPage>),
+}
+
+impl OfPage {
+    pub(super) fn is_err(&self) -> bool {
+        match self {
+            Self::Tables(found) => found.is_err(),
+            Self::Labels(found) => found.is_err(),
+        }
+    }
 }
 
 /// How far a source is with some pages.
@@ -40,16 +114,24 @@ enum State {
 
 /// The records that a source has so far of some pages.
 pub(super) struct Records<'a> {
-    wanted: &'a Wanted,
+    wanted: Arc<Wanted>,
     records: OneByOne<'a, 'a>,
+    /// What was found of the tables, when it reads those.
+    tally: Tally,
+    /// How far it is with a table that can go on.
+    going: Going,
+    documents: documents::Going,
     state: State,
 }
 
 impl<'a> Records<'a> {
-    pub(super) fn new(wanted: &'a Wanted, records: OneByOne<'a, 'a>) -> Self {
+    pub(super) fn new(wanted: &Arc<Wanted>, records: OneByOne<'a, 'a>) -> Self {
         Self {
-            wanted,
+            wanted: Arc::clone(wanted),
             records,
+            tally: Tally::default(),
+            going: Going::default(),
+            documents: documents::Going::default(),
             state: State::Reading,
         }
     }
@@ -62,30 +144,107 @@ impl<'a> Records<'a> {
         matches!(self.state, State::Reading).then_some(self)
     }
 
+    /// Whether it reads the page at a position.
+    pub(super) fn reads(&self, page: usize) -> bool {
+        self.wanted.settings.reads_page(page)
+    }
+
+    pub(super) fn reads_tables(&self) -> bool {
+        self.wanted.settings.mode == PdfMode::Table
+    }
+
     /// Say that nothing can be read from here on.
     pub(super) fn stop(&mut self, error: Box<Error>, panic: Option<Panic>) {
         self.state = State::Stopped(error, panic);
     }
 
     /// Add what the source reads of the page at a position.
-    pub(super) fn page(&mut self, page: usize, frame: &Frame, words: &[Word]) {
-        match self.add(page, frame, words) {
-            Ok(()) if self.records.usable() > self.wanted.most => self.state = State::Enough,
+    pub(super) fn page(&mut self, page: usize, seen: &Seen, limits: &Limits, cancel: &AtomicBool) {
+        let wanted = Arc::clone(&self.wanted);
+        match (&wanted.fields, wanted.reads()) {
+            (PdfFields::OfText(columns), _) => {
+                let added = self.add(page, &seen.frame, &seen.words, columns);
+                self.added(added);
+            }
+            (_, Some(reads)) => {
+                let found = reads.find(seen, limits, cancel);
+                self.tables(page, seen, found, limits, cancel);
+            }
+            (_, None) => unreachable!("documents take the pages one after another"),
+        }
+    }
+
+    /// Add what was found on a page, for a source that takes them one after another.
+    pub(super) fn found(
+        &mut self,
+        page: usize,
+        seen: &Seen,
+        found: OfPage,
+        limits: &Limits,
+        cancel: &AtomicBool,
+    ) {
+        match found {
+            OfPage::Tables(found) => self.tables(page, seen, found, limits, cancel),
+            OfPage::Labels(found) => {
+                let wanted = Arc::clone(&self.wanted);
+                if let Some(reads) = wanted.reads_documents() {
+                    let ended =
+                        found.and_then(|found| reads.page(page, found, &mut self.documents));
+                    let added = ended.map_err(boxed).and_then(|ended| match ended {
+                        Some(document) => reads.add(&document, &mut self.records),
+                        None => Ok(()),
+                    });
+                    self.added(added);
+                }
+            }
+        }
+    }
+
+    /// Add what the source reads of the tables that were found on a page.
+    fn tables(
+        &mut self,
+        page: usize,
+        seen: &Seen,
+        found: Result<Found>,
+        limits: &Limits,
+        cancel: &AtomicBool,
+    ) {
+        let wanted = Arc::clone(&self.wanted);
+        let Some(reads) = wanted.reads() else {
+            return;
+        };
+        let into = (&mut self.records, &mut self.tally, &mut self.going);
+        let added = reads.page(page, seen, found, into, (limits, cancel));
+        self.added(added);
+    }
+
+    fn added(&mut self, added: Checked<()>) {
+        match added {
+            Ok(()) if self.records.usable() > self.wanted.most => {
+                self.tally.enough();
+                self.state = State::Enough;
+            }
             Ok(()) => {}
             Err(error) => self.stop(error, None),
         }
     }
 
-    fn add(&mut self, page: usize, frame: &Frame, words: &[Word]) -> Checked<()> {
+    fn add(
+        &mut self,
+        page: usize,
+        frame: &Frame,
+        words: &[Word],
+        columns: &[PdfColumn],
+    ) -> Checked<()> {
         let Wanted {
             settings,
-            columns,
             file,
             most,
             longest,
-        } = self.wanted;
+            ..
+        } = &*self.wanted;
         let records = &mut self.records;
-        records.page(page as u32);
+        records.within(&[page as u32]);
         for record in records_of(words, settings.mode) {
             records.number(number(settings.mode, &record[0]).into());
             let region = region(page, frame, record, settings.units);
@@ -102,14 +261,57 @@ impl<'a> Records<'a> {
         Ok(())
     }
 
-    /// What the source has of the pages. None when they do not count.
-    pub(super) fn finish(self) -> Option<(Part, Scanned)> {
+    /// What the source has of a whole file whose tables go on over its pages. None when that
+    /// does not count.
+    pub(super) fn finish_file(mut self) -> Option<(Vec<Part>, Option<Failure>, Tally)> {
+        if matches!(self.state, State::Reading | State::Enough)
+            && let Err(error) = self.going.next(None, &mut self.records)
+        {
+            self.stop(error, None);
+        }
+        let wanted = Arc::clone(&self.wanted);
+        if let Some(reads) = wanted.reads_documents() {
+            if matches!(self.state, State::Reading | State::Enough)
+                && let Err(error) = self.last_document(&reads)
+            {
+                self.stop(error, None);
+            }
+            self.tally.labels = Some(reads.describe(&self.documents));
+        }
         let (stop, panic) = match self.state {
             State::Reading | State::Enough => (None, None),
             State::GaveUp => return None,
             State::Stopped(error, panic) => (Some(error), panic),
         };
-        Some(self.records.into_piece(stop, panic))
+        let (parts, failure) = self.records.finish(stop, panic);
+        Some((parts, failure, self.tally))
+    }
+
+    fn last_document(&mut self, reads: &documents::Reads<'_>) -> Checked<()> {
+        match reads.end(&mut self.documents).map_err(boxed)? {
+            Some(document) => reads.add(&document, &mut self.records),
+            None => Err(boxed(invalid("the file has no page that is read"))),
+        }
+    }
+
+    /// Whether more pages can still count, for a source that takes them one after another. This
+    /// ends a part when it has many records.
+    pub(super) fn needs_more(&mut self) -> bool {
+        if matches!(self.state, State::Reading) && !self.records.needs_more() {
+            self.state = State::GaveUp;
+        }
+        matches!(self.state, State::Reading)
+    }
+
+    /// What the source has of the pages. None when they do not count.
+    pub(super) fn finish(self) -> Option<(Part, Scanned, Tally)> {
+        let (stop, panic) = match self.state {
+            State::Reading | State::Enough => (None, None),
+            State::GaveUp => return None,
+            State::Stopped(error, panic) => (Some(error), panic),
+        };
+        let (part, scanned) = self.records.into_piece(stop, panic);
+        Some((part, scanned, self.tally))
     }
 }
 
@@ -120,6 +322,9 @@ pub(super) fn number(mode: PdfMode, word: &Word) -> u32 {
         PdfMode::Words => word.word,
         PdfMode::Lines => word.line,
         PdfMode::Blocks => word.block,
+        PdfMode::Table | PdfMode::Document => {
+            unreachable!("a row or a document is no part of the text")
+        }
     }
 }
 
@@ -195,6 +400,9 @@ pub(super) fn value(
         PdfColumn::Line => first.line.to_string().into(),
         PdfColumn::Word => first.word.to_string().into(),
         PdfColumn::Text => joined(words, longest)?,
+        PdfColumn::Table | PdfColumn::Row | PdfColumn::LastPage => {
+            unreachable!("only a table or a document has these")
+        }
         PdfColumn::Edge(edge) => region.edge_text(edge).into(),
         // Nothing was recognized, so there is nothing to be sure of.
         PdfColumn::Confidence => return Ok(None),

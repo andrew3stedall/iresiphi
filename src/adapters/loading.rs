@@ -190,6 +190,8 @@ impl SourceReader<'_> {
             shared_read: self.shared_with(source, binding, false),
             rows: total.unwrap_or(rows.len()),
             unread_columns: None,
+            tables: None,
+            labels: None,
             left_out: None,
             files: Vec::new(),
             scanned_rows: placement.is_some().then_some(rows.len()),

@@ -23,7 +23,7 @@ pub(crate) use building::{Building, GrowingDecimals};
 pub(crate) use cell_numbers::FromNumber;
 pub(crate) use filling::{Filling, Part, apart};
 pub(crate) use places::{
-    FilePlaces, FileReference, Nest, Numbered, PageUnits, Places, Region, Steps,
+    FilePlaces, FileReference, Nest, Numbered, OtherPlace, PageUnits, Places, Region, Steps,
 };
 pub(crate) use sheets::{DateSystem, FormulaTexts, Formulas, SheetColumn};
 pub(crate) use sizes::digits;
@@ -555,11 +555,25 @@ impl Table {
         }
     }
 
-    /// Where on its page record `index` is, for each of its fields. All of them come from
+    /// Where on its page record `index` is, for each of its fields. All of them can come from
     /// the same place.
     fn field_locations(&self, index: usize) -> Option<FieldLocations> {
-        let place: Arc<[FieldLocation]> = Arc::new([self.places.region(index)?.describe()]);
-        let places = vec![place; self.names.len()];
+        let regions = self.places.regions(index);
+        let place = |region: &Region| -> Arc<[FieldLocation]> {
+            match *region == Region::NOWHERE {
+                true => Arc::new([]),
+                false => Arc::new([region.describe()]),
+            }
+        };
+        let mut places: Vec<_> = match regions {
+            [] => return None,
+            [one] => vec![place(one); self.names.len()],
+            each => each.iter().map(place).collect(),
+        };
+        for (field, region) in self.places.others(index) {
+            let own = places[field].iter().cloned();
+            places[field] = own.chain([region.describe()]).collect();
+        }
         Some(FieldMap::from_values(self.names.clone(), places))
     }
 

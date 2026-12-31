@@ -4,7 +4,7 @@ use super::pieces::Failure;
 use super::takes::boxed;
 use super::{Done, Layout, Outcomes, ReadOf, Reading, lock};
 use crate::adapters::{
-    FileRead, SourceRead,
+    FileRead, LabelsRead, SourceRead, TablesRead,
     bindings::{adapter_capabilities, check_supplied, declared_format, in_file},
     budgets::limit,
     leave_out::LEAVE_OUT,
@@ -195,8 +195,11 @@ impl<'a, 'r> Reading<'a, 'r> {
                 // A binding that says something wrong has no records.
                 let settings = pdf_settings(self.group.sources[at].1);
                 let mode = settings.map_or(PdfMode::Words, |settings| settings.mode);
+                let table = (mode == PdfMode::Table).then(|| " table:".to_owned());
+                let page = std::iter::once("page:".to_owned());
+                let before = page.chain(table).chain([mode.step().to_owned()]);
                 return Steps {
-                    before: vec!["page:".to_owned(), mode.step().to_owned()],
+                    before: before.collect(),
                     first: 1,
                     is_signed: false,
                 };
@@ -329,6 +332,14 @@ impl<'a, 'r> Reading<'a, 'r> {
             shared_read: self.reader.shared_with(source, binding, document),
             rows: files[0].counts.get(at).copied().unwrap_or(table.len()),
             unread_columns,
+            tables: files
+                .iter()
+                .filter_map(|file| file.tables)
+                .reduce(TablesRead::and),
+            labels: files
+                .iter()
+                .filter_map(|file| file.labels.clone())
+                .reduce(LabelsRead::and),
             left_out: says.then(|| left_out.iter().sum()),
             files: if reads.len() > 1 { reads } else { Vec::new() },
             scanned_rows: None,

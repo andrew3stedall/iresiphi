@@ -445,6 +445,8 @@ pub(super) struct Declared {
     dates: Vec<DateFormat>,
     /// Each with the name of its field, or without one when it is for the whole file.
     numbers: Vec<(Option<String>, NumberFormat)>,
+    /// Whether the binding could declare any.
+    has_formats: bool,
 }
 
 impl Declared {
@@ -453,7 +455,15 @@ impl Declared {
             let setting = setting.to_owned();
             move |why: String| super::err("INVALID_BINDING", format!("{setting}: {why}"))
         };
-        let mut declared = Self::default();
+        let of_table = binding.settings.get("mode").and_then(Json::as_str) == Some("table");
+        let mut declared = Self {
+            has_formats: match binding.adapter {
+                Adapter::Sqlite => false,
+                Adapter::Pdf => of_table,
+                _ => true,
+            },
+            ..Self::default()
+        };
         match binding.settings.get(DATE_FORMAT) {
             None => {}
             Some(Json::Object(fields)) => {
@@ -495,8 +505,7 @@ impl Readings {
             Type::String,
         ];
         let (mut dates, mut numbers) = (Vec::new(), Numbers::new(&declared.numbers, name));
-        // The bindings of these have no setting for a format.
-        if matches!(adapter, Adapter::Sqlite | Adapter::Pdf) {
+        if !declared.has_formats {
             numbers.formats.clear();
         } else {
             let declared = declared.dates.iter().cloned().map(Dates::Declared);
