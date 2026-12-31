@@ -15,7 +15,7 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
 | [`xlsx`](#xlsx) | `xlsx(path, {sheet?, range?, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind one worksheet (by name or 1-based position), named range, or Excel table (or omit both for `inspect()`). |
 | [`sqlite`](#sqlite) | `sqlite(path, {table?, timezone?}?)` | Bind one ordinary rowid table of a SQLite database (or omit `table` for `inspect()`). |
-| [`pdf`](#pdf) | `pdf(path, {mode, ocr, fieldBboxes?})` | *(Experimental)* Bind the words of a PDF file. |
+| [`pdf`](#pdf) | `pdf(path, {mode, ocr, fieldBboxes?, units?})` | *(Experimental)* Bind the words of a PDF file. |
 | [`parquet`](#parquet) | `parquet(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Parquet file(s). |
 | [`arrow`](#arrow) | `arrow(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Arrow IPC file(s) or streams. |
 | [`postgres`](#postgres) | `postgres(socket, {database, user, table, schema?, timezone?, sslmode?, passwordEnv?})` | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
@@ -317,7 +317,12 @@ const dbInfo = await rsp.inspect(rsp.sqlite('sales.sqlite'));
 ### `pdf`
 
 ```ts
-type PdfOptions = {mode: 'words'; ocr: 'never'; fieldBboxes?: boolean};
+type PdfOptions = {
+  mode: 'words';
+  ocr: 'never';
+  fieldBboxes?: boolean;
+  units?: 'points' | 'normalized';
+};
 
 rsp.pdf(path: string, options: PdfOptions): Binding
 ```
@@ -330,6 +335,7 @@ rsp.pdf(path: string, options: PdfOptions): Binding
 - **`options.mode`** *(required)*: `'words'`.
 - **`options.ocr`** *(required)*: `'never'`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`options.fieldBboxes`** *(optional, default `true`)*: Whether [evidence](../classes/run.md#evidence) has `field_locations`, which says where on the page each field comes from. `false` takes less memory.
+- **`options.units`** *(optional, default `'points'`)*: `'points'` gives places in points from the top left of the visible page, with 2 decimal places. `'normalized'` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
 
 A scan that was made searchable holds its words as invisible text. That is left out, so such a file gives no records and **no error**.
 

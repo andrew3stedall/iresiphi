@@ -231,6 +231,8 @@ export type PdfOptions = {
   ocr: 'never';
   /** Whether the evidence says where on the page each field comes from. It does unless this is false, which takes less memory. */
   fieldBboxes?: boolean;
+  /** Places are in points with 2 decimal places, or parts of the visible page from 0 to 1, with 6. Points when left out. */
+  units?: 'points' | 'normalized';
 };
 
 /**
@@ -240,8 +242,8 @@ export type PdfOptions = {
  * records and no error. See docs/pdf.md.
  */
 export function pdf(path: string, options: PdfOptions): Binding {
-  const {mode, ocr, fieldBboxes = true} = checked(options, ['mode', 'ocr', 'fieldBboxes']);
-  return file(path, 'pdf', {mode, ocr, field_bboxes: fieldBboxes});
+  const {mode, ocr, fieldBboxes = true, units = 'points'} = checked(options, ['mode', 'ocr', 'fieldBboxes', 'units']);
+  return file(path, 'pdf', {mode, ocr, field_bboxes: fieldBboxes, units});
 }
 
 /** Bind a PostgreSQL table by Unix socket path or PostgreSQL URI. TCP requires an explicit database target allowlist. */

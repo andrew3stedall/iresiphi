@@ -61,6 +61,11 @@ fn settings_are_checked_before_the_file_is_read() {
         "INVALID_BINDING",
         "field_bboxes",
     );
+    for units in [json!("a secret unit"), json!(1), json!(null)] {
+        let case = case().setting("units", units);
+        fails(&case, "INVALID_BINDING", "points, normalized");
+        assert!(!case.error().message.contains("secret"));
+    }
     fails(
         &case().setting("ocr", json!("sometimes")),
         "INVALID_BINDING",
@@ -310,27 +315,6 @@ fn a_glyph_drawn_by_the_file_is_as_tall_as_its_font_says() {
         .unwrap();
     assert_eq!(texts(&rows), ["AA"]);
     assert_eq!(bbox(&rows[0]), ["72.00", "92.00", "82.00", "102.00"]);
-}
-
-#[test]
-fn a_page_whose_text_would_be_misplaced_is_refused() {
-    let hi = at(72, 72, "Hi");
-    for (entries, says) in [
-        ("/Rotate 90", "rotated"),
-        ("/Rotate 45", "rotated"),
-        ("/CropBox[10 0 612 792]", "origin"),
-        ("/MediaBox[0 5 612 792]", "origin"),
-        ("/UserUnit 2", "user unit"),
-        ("/CropBox[700 0 800 792]", "visible area"),
-    ] {
-        let bytes = pages(HELVETICA, &[("", &hi), (entries, &hi)], &[]);
-        let case = Case::new(&bytes);
-        fails(&case, "UNSUPPORTED_OPERATION", says);
-        assert!(case.error().message.contains("page 2"));
-    }
-    // A full turn, and a box that only cuts off the far edges, change nothing.
-    let bytes = pages(HELVETICA, &[("/Rotate 360/CropBox[0 0 600 792]", &hi)], &[]);
-    assert_eq!(texts(&Case::new(&bytes).read().unwrap()), ["Hi"]);
 }
 
 #[test]
@@ -656,22 +640,6 @@ fn a_word_does_not_depend_on_when_its_letters_are_drawn() {
     let sizes = [at(144, 200, "e"), "BT /F1 6 Tf 72 692 Td (e) Tj ET ".into()];
     let rows = Case::new(&page(&sizes.concat())).read().unwrap();
     assert_eq!(texts(&rows), ["e", "e"]);
-}
-
-#[test]
-fn text_beside_the_page_is_not_read() {
-    let content = [
-        at(72, 72, "in"),
-        at(605, 72, "out"),
-        at(72, 900, "below"),
-        at(596, 100, "edge"),
-    ];
-    let bytes = pages(
-        HELVETICA,
-        &[("/CropBox[0 0 600 792]", &content.concat())],
-        &[],
-    );
-    assert_eq!(texts(&Case::new(&bytes).read().unwrap()), ["in", "e"]);
 }
 
 #[test]

@@ -38,9 +38,10 @@ def placed(records, reference):
 
 class Pdf(unittest.TestCase):
     def test_the_helper_writes_the_binding(self):
-        settings = {'mode': 'words', 'ocr': 'never', 'field_bboxes': True}
+        settings = {'mode': 'words', 'ocr': 'never', 'field_bboxes': True, 'units': 'points'}
         self.assertEqual(words(), {'path': str(PDF), 'adapter': 'pdf', 'settings': settings})
         self.assertEqual(words(field_bboxes=False)['settings'], {**settings, 'field_bboxes': False})
+        self.assertEqual(words(units='normalized')['settings'], {**settings, 'units': 'normalized'})
         self.assertTrue(Path(rsp.pdf('a.pdf', mode='words', ocr='never')['path']).is_absolute())
         for left_out in ({'mode': 'words'}, {'ocr': 'never'}):
             with self.assertRaises(TypeError):
@@ -69,6 +70,13 @@ class Pdf(unittest.TestCase):
         with run(words(field_bboxes=False)) as result:
             self.assertEqual(list(result.rows('words_found')), [plain(row) for row in GOLDEN['rows']])
             self.assertFalse(any('field_locations' in record for record in result.evidence()))
+
+    def test_places_can_be_parts_of_the_page(self):
+        golden = GOLDEN['normalized']
+        with run(words(units='normalized')) as result:
+            self.assertEqual(list(result.rows('words_found')), [plain(row) for row in golden['rows']])
+            self.assertEqual(result.evidence()[0]['field_locations'], golden['field_locations'])
+            self.assertEqual(result.manifest['sources']['words']['formats'], golden['formats'])
 
     def failure(self, binding):
         with self.assertRaises(rsp.IresiphiError) as raised:

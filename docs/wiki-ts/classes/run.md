@@ -207,7 +207,7 @@ result.evidence(
 
 - Unlike `rows()` / `batch()`, scalar values inside evidence records remain in tagged JSON form (`{kind, value}`).
 - By default (`policy.evidence: 'problems'`), only unresolved lines (`_status !== 'matched'`) and resolved lines matched through agreeing duplicate candidates produce primary/candidate/detail evidence. Set `policy.evidence: 'full'` (full candidate snapshots) or `'full_compact'` (candidate references) to record evidence for every selected line. Allocation and duplicate evidence do not depend on it.
-- A record that comes from a [PDF](../functions/README.md#pdf) has `field_locations`, which gives for each field a list of [places](../types/README.md): `page`, `bbox` (left, top, right and bottom, as text in points from the top left), `origin`, and `confidence` for text that was recognized.
+- A record that comes from a [PDF](../functions/README.md#pdf) has `field_locations`, which gives for each field a list of [places](../types/README.md): `page`, `bbox` (left, top, right and bottom, as text, from the top left of the visible page, in the `units` of the binding), `origin`, and `confidence` for text that was recognized.
 - For a bundle run (`destination` provided), throws [`IresiphiError`](iresiphi-error.md) (`OUTPUT_WRITTEN`) naming the bundle table (e.g. `_evidence`) to read via [`rsp.readBundle()`](../functions/README.md#readbundle).
 
 ```ts

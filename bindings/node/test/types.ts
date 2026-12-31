@@ -52,6 +52,9 @@ async function files(recipe: Recipe) {
   pdf('a.pdf', {mode: 'words', ocr: 'auto'});
   // @ts-expect-error what is a record has to be said
   pdf('a.pdf', {ocr: 'never'});
+  pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'normalized'});
+  // @ts-expect-error places are in points or parts of the page
+  pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'pixels'});
   // @ts-expect-error there is no such setting
   pdf('a.pdf', {mode: 'words', ocr: 'never', pages: 1});
   // @ts-expect-error a PDF source is one file

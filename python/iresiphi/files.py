@@ -65,7 +65,8 @@ type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 class FieldLocation(TypedDict):
     """Where on a page of a PDF a value comes from, in ``field_locations`` of an evidence record."""
     bbox: list[str]
-    """The left, top, right and bottom edges, in points from the top left of the page."""
+    """The left, top, right and bottom edges, from the top left of the visible page, in the
+    ``units`` that the binding asks for."""
     origin: Literal["native"]
     """``native`` for text that the file itself has."""
     page: int
@@ -216,14 +217,16 @@ def sqlite(path: Path, *, table: str | None = None, timezone: DateFormat | None 
 
 
 def pdf(path: Path, *, mode: Literal["words"], ocr: Literal["never"],
-        field_bboxes: bool = True) -> dict[str, Any]:
+        field_bboxes: bool = True,
+        units: Literal["points", "normalized"] = "points") -> dict[str, Any]:
     """The words of a PDF file, each a record with its page and its box.
 
     Experimental. Only text that the file itself has is read, which ``ocr="never"`` says.
     Invisible text is left out, so a scan that was made searchable gives no records and no
     error. With ``field_bboxes=False`` the evidence does not say where on the page each
-    field comes from, which takes less memory. See docs/pdf.md."""
-    return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes)
+    field comes from, which takes less memory. Places are in ``points`` with 2 decimal
+    places, or ``normalized``: parts of the visible page from 0 to 1, with 6. See docs/pdf.md."""
+    return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes, units=units)
 
 
 def parquet(path: Files, *, date_format: DateFormat | None = None,

@@ -2,6 +2,7 @@
 use super::Formulas;
 use crate::fingerprints::{DIGITS, Fingerprint};
 use crate::model::{FieldLocation, SourceReference, TextOrigin};
+use crate::names::names;
 use std::sync::{Arc, OnceLock};
 
 /// What the location of a record says: for each array on the way to it, the text before
@@ -81,13 +82,34 @@ impl Numbered {
     }
 }
 
+names! {
+    /// What the edges of a box on a page count, from the top left of its visible area.
+    pub(crate) enum PageUnits {
+        /// Hundredths of a point.
+        Points = "points",
+        /// Millionths of the width or height of the page.
+        Normalized = "normalized",
+    }
+}
+
+impl PageUnits {
+    /// An edge that counts so many of these, with all its decimal places.
+    pub(crate) fn text(self, count: i32) -> String {
+        match self {
+            Self::Points => format!("{}.{:02}", count / 100, count % 100),
+            Self::Normalized => format!("{}.{:06}", count / 1_000_000, count % 1_000_000),
+        }
+    }
+}
+
 /// Where on a page a record is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Region {
     /// The number of the page, counted from 1.
     pub(crate) page: u32,
-    /// Its left, top, right and bottom edges in hundredths of a point.
+    /// Its left, top, right and bottom edges, none of which is before the page starts.
     pub(crate) edges: [i32; 4],
+    pub(crate) units: PageUnits,
 }
 
 impl Region {
@@ -95,18 +117,11 @@ impl Region {
     pub(crate) fn describe(&self) -> FieldLocation {
         FieldLocation {
             page: self.page,
-            bbox: self.edges.map(points),
+            bbox: self.edges.map(|edge| self.units.text(edge)),
             origin: TextOrigin::Native,
             confidence: None,
         }
     }
-}
-
-/// A number of hundredths of a point, in points.
-pub(crate) fn points(hundredths: i32) -> String {
-    let sign = if hundredths < 0 { "-" } else { "" };
-    let all = hundredths.unsigned_abs();
-    format!("{sign}{}.{:02}", all / 100, all % 100)
 }
 
 /// The records that one thread read of one file.

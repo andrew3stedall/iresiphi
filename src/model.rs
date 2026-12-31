@@ -1118,7 +1118,8 @@ names! {
 /// names, as in all evidence, so that every format of a bundle has the same text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FieldLocation {
-    /// The left, top, right and bottom edges, from the top left of the page, in points.
+    /// The left, top, right and bottom edges, from the top left of the visible page,
+    /// in the units that the binding asks for.
     pub bbox: [String; 4],
     /// How sure the reader was, from 0 to 1. None for text that was not recognized.
     #[serde(default, skip_serializing_if = "Option::is_none")]

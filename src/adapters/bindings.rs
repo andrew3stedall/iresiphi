@@ -9,6 +9,7 @@ use super::{
     pdf_settings::{PDF_SETTINGS, check_pdf_binding, pdf_settings},
     xlsx_settings::XLSX_SETTINGS,
 };
+use crate::columns::PageUnits;
 use crate::model::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -195,6 +196,13 @@ pub(crate) fn declared_format_in_words(
             let encoding = TextEncoding::from_binding(binding)?;
             words.push(("Encoding", encoding.name().to_owned()));
         }
+    }
+    if binding.adapter == Adapter::Pdf {
+        let coordinates = match pdf_settings(binding)?.units {
+            PageUnits::Points => "In points from the top left of the page",
+            PageUnits::Normalized => "From 0 to 1 across and down the page",
+        };
+        words.push(("Coordinates", coordinates.to_owned()));
     }
     let left_out = LeaveOut::from_binding(binding)?.in_words();
     words.extend(left_out.map(|rows| ("Left out", rows)));

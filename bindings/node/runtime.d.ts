@@ -48,7 +48,7 @@ export class Recipe {
 }
 /** Where on a page of a PDF a value comes from. */
 export interface FieldLocation {
-  /** The edges in points, from the top left of the page. */
+  /** The edges from the top left of the visible page, in the `units` that the binding asks for. */
   bbox: [left: string, top: string, right: string, bottom: string];
   /** `native` for text that the file itself has. */
   origin: 'native';

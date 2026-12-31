@@ -1,8 +1,10 @@
 //! Read the words of a PDF from the text that the file itself has, one page after another.
-//! `contents.rs` checks that everything can be read in full, `glyphs.rs` goes through the drawing of a page, `fonts.rs` says how tall its text is, and
-//! `words.rs` puts the glyphs together.
+//! `contents.rs` checks that everything can be read in full, `frame.rs` says where a page shows
+//! its content, `glyphs.rs` goes through the drawing of a page, `fonts.rs` says how tall its text
+//! is, and `words.rs` puts the glyphs together.
 mod contents;
 mod fonts;
+mod frame;
 mod glyphs;
 mod words;
 
@@ -16,13 +18,11 @@ use super::one_by_one::{After, OneByOne, Wrong};
 use super::pieces::{Failure, Progress};
 use super::takes::{Take, boxed};
 use super::{Checked, GiveUp, Read};
-use crate::columns::{Form, Part, Region, points};
+use crate::columns::{Form, Part, Region};
 use crate::model::*;
 use bytes::Bytes;
 use fonts::Fonts;
-use hayro_syntax::object::Dict;
-use hayro_syntax::object::dict::keys::{PARENT, ROTATE, USER_UNIT};
-use hayro_syntax::page::Page;
+use frame::Frame;
 use hayro_syntax::{LoadPdfError, Pdf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -49,26 +49,29 @@ pub(super) fn by_record(
         let settings = pdf_settings(binding).map_err(boxed)?;
         let columns = word_columns(source).map_err(boxed)?;
         let pdf = Pdf::new(Arc::new(bytes)).map_err(|error| boxed(unopened(error)))?;
-        contents::check_pages(&pdf).map_err(boxed)?;
+        let inherited = contents::pages(&pdf).map_err(boxed)?;
         let mut fonts = Fonts::new(&pdf);
-        for (index, page) in pdf.pages().iter().enumerate() {
+        for (index, (page, inherited)) in pdf.pages().iter().zip(&inherited).enumerate() {
             check_cancel(cancel).map_err(boxed)?;
             let on_page = |error: Error| boxed(on_page(error, index + 1));
-            check_page(page).map_err(on_page)?;
-            let glyphs = glyphs::of_page(page, &mut fonts).map_err(on_page)?;
+            let frame = Frame::of(page.raw(), inherited).map_err(on_page)?;
+            contents::check(page).map_err(on_page)?;
+            let glyphs = glyphs::of_page(page, &frame, &mut fonts).map_err(on_page)?;
             let words = words::in_order(glyphs).map_err(on_page)?;
             records.page(index as u32);
             for word in &words {
                 records.number(word.word.into());
+                let region = Region {
+                    page: index as u32 + 1,
+                    edges: frame.edges(word.bounds, settings.units),
+                    units: settings.units,
+                };
                 if settings.field_bboxes {
-                    records.region(Region {
-                        page: index as u32 + 1,
-                        edges: word.edges,
-                    });
+                    records.region(region);
                 }
                 let longest = policy.limits.field_bytes;
                 records.record(After::Every, |at, take| {
-                    add(take, columns[at], word, index + 1, longest)
+                    add(take, columns[at], word, region, longest)
                 })?;
                 if !records.needs_more() {
                     return Ok(false);
@@ -95,13 +98,13 @@ fn add(
     take: &mut Take<'_>,
     column: WordColumn,
     word: &Word,
-    page: usize,
+    region: Region,
     longest: usize,
 ) -> std::result::Result<(), Wrong> {
     let said;
     let text = match column {
         WordColumn::Page => {
-            said = page.to_string();
+            said = region.page.to_string();
             &said
         }
         WordColumn::Block => {
@@ -122,7 +125,7 @@ fn add(
             &word.text
         }
         WordColumn::Edge(edge) => {
-            said = points(word.edges[edge]);
+            said = region.units.text(region.edges[edge]);
             &said
         }
         // Nothing was recognized, so there is nothing to be sure of.
@@ -151,45 +154,4 @@ fn unopened(error: LoadPdfError) -> Error {
             .with_remediation("Save the document without a password or restrictions."),
         LoadPdfError::Invalid => invalid("the file is not a PDF that can be read"),
     }
-}
-
-/// Fail for a page whose text would get wrong places, or whose content is broken.
-fn check_page(page: &Page<'_>) -> Result<()> {
-    if rotation(page.raw()) != 0 {
-        return Err(unsupported("rotated pages are not supported"));
-    }
-    let visible = page.intersected_crop_box();
-    let near = |value: f64, wanted: f64| (value - wanted).abs() < 1e-6;
-    if !(visible.width() > 0.0 && visible.height() > 0.0) {
-        return Err(unsupported(
-            "a page without a visible area is not supported",
-        ));
-    }
-    if !near(visible.x0, 0.0) || !near(visible.y0, 0.0) {
-        return Err(unsupported(
-            "a page whose visible area does not start at the origin is not supported",
-        ));
-    }
-    if (page.raw().get::<f64>(USER_UNIT)).is_some_and(|unit| !near(unit, 1.0)) {
-        return Err(unsupported("a page with a user unit is not supported"));
-    }
-    contents::check(page)
-}
-
-/// By how much a page is rotated, as it says or takes over from those around it. The library
-/// ignores a rotation that is not a multiple of 90.
-fn rotation(page: &Dict<'_>) -> i32 {
-    /// More than any real document has, so that a loop ends.
-    const DEEPEST: usize = 64;
-    let mut dict = page.clone();
-    for _ in 0..DEEPEST {
-        if let Some(degrees) = dict.get::<i32>(ROTATE) {
-            return degrees.rem_euclid(360);
-        }
-        match dict.get::<Dict<'_>>(PARENT) {
-            Some(parent) => dict = parent,
-            None => break,
-        }
-    }
-    0
 }

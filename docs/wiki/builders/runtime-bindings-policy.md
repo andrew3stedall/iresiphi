@@ -73,7 +73,7 @@ with rsp.run(recipe, files) as result:
 ### Syntax
 
 ```python signature
-rsp.pdf(path, *, mode, ocr, field_bboxes=True)
+rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points")
 ```
 
 ### Arguments
@@ -82,6 +82,7 @@ rsp.pdf(path, *, mode, ocr, field_bboxes=True)
 - **`mode`** *(required)*: `"words"`.
 - **`ocr`** *(required)*: `"never"`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`field_bboxes`** *(optional, default `True`)*: Whether [evidence](../classes/run-result.md#evidence) has `field_locations`, which says where on the page each field comes from. `False` takes less memory.
+- **`units`** *(optional, default `"points"`)*: `"points"` gives places in points from the top left of the visible page, with 2 decimal places. `"normalized"` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
 
 A scan that was made searchable holds its words as invisible text. That is left out, so such a file gives no records and **no error**.
 
@@ -207,7 +208,7 @@ iresiphi.build.binding(
 | `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. Any other data cell that starts with two backslashes loses one, so `\\server` reads as `\server`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name, or `int`, 1-based position among the worksheets) or `range` (`str`, exact name of a named range or Excel table), or both; `header_row` (`int`, 1-based row of the column headers, counted from the top of the `range` if there is one) | `decimal_quantization` (`{field: {"scale": 0..38, "rounding": ...}}`), `excel_dates` (`list[str]` of date/timestamp field names; a timestamp is rounded to the millisecond), `leave_out`, `date_format`, `timestamp_format`, `timezone`, `number_format` (for text cells or offset-free timestamps), `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. A field that would read a merged cell other than the top-left one fails with `XLSX_MERGED_CELL`. |
 | `"sqlite"` | `table` (`str`, ordinary rowid table name) | `timezone` (for offset-free timestamp text) | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. A database with an unfinished write in its rollback journal is refused (`INVALID_SQLITE`); see [SQLite sources](../../sqlite.md#binding-a-table). |
-| `"pdf"` *(experimental)* | `mode` (`"words"`), `ocr` (`"never"`) | `field_bboxes` (`bool`, default `true`) | One PDF file, not a list. See [`pdf`](#pdf). |
+| `"pdf"` *(experimental)* | `mode` (`"words"`), `ocr` (`"never"`) | `field_bboxes` (`bool`, default `true`), `units` (`"points"`, the default, or `"normalized"`) | One PDF file, not a list. See [`pdf`](#pdf). |
 | `"parquet"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Parquet file(s) with flat column projection. Local columnar reads hold the encoded file once; record fallback copies it once more while decoding. See [support matrix](../../support.md#parquet-and-arrow-limits). |
 | `"arrow"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Arrow IPC file(s) or streams with flat column projection. Also used by `arrow_table(...)`. |
 | `"postgres"` *(experimental)* | `database`, `user`, `table` | `schema` (default `"public"`), `host`, `port`, `timezone`, `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `auth_mode`, `service`, `service_file`, `password_env`, `password_file`, `pgpass_file`, `aws_region`, `tenant_id`, `client_id`, `client_secret_env`, `token_env`, `token_file` | `path` is a `postgresql://` URI, or a Unix socket on Linux. See the [support matrix](../../support.md#postgresql-limits). |

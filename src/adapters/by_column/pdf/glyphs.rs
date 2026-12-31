@@ -1,5 +1,6 @@
 //! Go through the drawing of a page, and take the glyphs that it shows with their places.
 use super::fonts::Fonts;
+use super::frame::{Frame, snap, snap_point};
 use super::unsupported;
 use crate::model::*;
 use hayro_interpret::font::{Glyph as Drawn, GlyphRun};
@@ -29,14 +30,16 @@ pub(super) struct Glyph {
 }
 
 /// The glyphs of a page in the order they are drawn, without those beside its visible area.
-pub(super) fn of_page<'a>(page: &Page<'a>, fonts: &mut Fonts<'a>) -> Result<Vec<Glyph>> {
+pub(super) fn of_page<'a>(
+    page: &Page<'a>,
+    frame: &Frame,
+    fonts: &mut Fonts<'a>,
+) -> Result<Vec<Glyph>> {
     fonts.start_page(page);
-    let (width, height) = page.render_dimensions();
-    let visible = Rect::new(0.0, 0.0, width.into(), height.into());
-    let to_page = Affine::new(page.initial_transform(true).as_coeffs());
+    let visible = frame.visible();
     let settings = fonts.settings.clone();
     let cache = fonts.interpreter.clone();
-    let mut context = Context::new(to_page, visible, &cache, page.xref(), settings);
+    let mut context = Context::new(frame.to_page, visible, &cache, page.xref(), settings);
     let mut shown = Shown {
         fonts,
         glyphs: Vec::new(),
@@ -72,8 +75,10 @@ impl<'a> Shown<'_, 'a> {
             };
             // The outline of a stand-in for a font is stretched to the width of the glyph.
             let stretch = metrics.stretch(drawn);
+            let [_, _, up_x, up_y, _, _] = place.as_coeffs();
+            let up = Vec2::new(up_x, up_y);
             let width = f64::from(advance.unwrap_or(0.0)) / stretch;
-            let corner = |x, y| place * Point::new(x, y);
+            let corner = |x, y| snap_point(place * Point::new(x, y));
             let (start, end) = (corner(0.0, 0.0), corner(width, 0.0));
             let bottom =
                 Rect::from_points(corner(0.0, metrics.descent), corner(width, metrics.descent));
@@ -96,7 +101,8 @@ impl<'a> Shown<'_, 'a> {
                 start,
                 end,
                 along: unit(corner(EM, 0.0) - start),
-                size: length(corner(0.0, EM) - start),
+                // From the matrix alone, so that it does not depend on the place.
+                size: snap(length(up * EM)),
                 bounds,
             });
         }

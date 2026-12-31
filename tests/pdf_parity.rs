@@ -103,6 +103,7 @@ fn parity(file: &Path) -> Json {
     let without = read(file, set("field_bboxes", json!(false)));
     assert_eq!(report.tables, without.tables);
     assert!(without.evidence[0].get("field_locations").is_none());
+    let normalized = read(file, set("units", json!("normalized")));
     let cut_off = tempfile::tempdir().unwrap();
     let cut_off_file = cut_off.path().canonicalize().unwrap().join("cut_off.pdf");
     std::fs::write(&cut_off_file, &std::fs::read(file).unwrap()[..CUT_OFF_AT]).unwrap();
@@ -119,6 +120,11 @@ fn parity(file: &Path) -> Json {
         "primary": placed(&report.evidence, "source"),
         "candidate": placed(&report.candidate_evidence, "candidate"),
         "formats": report.manifest["sources"]["words"]["formats"],
+        "normalized": {
+            "rows": normalized.tables["words_found"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+            "field_locations": normalized.evidence[0]["field_locations"],
+            "formats": normalized.manifest["sources"]["words"]["formats"],
+        },
         "diagnostics": diagnostics.collect::<Vec<_>>(),
         "cut_off_at": CUT_OFF_AT,
         "errors": {
@@ -149,6 +155,10 @@ fn rust_reads_what_python_and_node_do() {
     assert_eq!(actual["rows"].as_array().unwrap().len(), 7);
     assert_eq!([text(3, "text"), text(3, "x0")], ["12.50", "112.68"]);
     assert_eq!([text(6, "text"), text(6, "x0")], ["caf\u{e9}", "300.00"]);
+    // It starts 72 points from the left of a page of 612.
+    let normalized = &actual["normalized"]["rows"][0];
+    let edges = ["x0", "y0", "x1", "y1"].map(|name| normalized[name]["value"].clone());
+    assert_eq!(edges, ["0.117647", "0.080030", "0.179765", "0.094045"]);
     let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
     if bless {
         std::fs::write(&golden, &written).unwrap();

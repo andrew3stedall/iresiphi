@@ -22,9 +22,9 @@ mod vectors;
 pub(crate) use building::{Building, GrowingDecimals};
 pub(crate) use cell_numbers::FromNumber;
 pub(crate) use filling::{Filling, Part, apart};
-#[cfg(feature = "pdf")]
-pub(crate) use places::points;
-pub(crate) use places::{FilePlaces, FileReference, Nest, Numbered, Places, Region, Steps};
+pub(crate) use places::{
+    FilePlaces, FileReference, Nest, Numbered, PageUnits, Places, Region, Steps,
+};
 pub(crate) use sheets::{DateSystem, FormulaTexts, Formulas, SheetColumn};
 pub(crate) use sizes::digits;
 pub(crate) use spans::{Span, Spans};

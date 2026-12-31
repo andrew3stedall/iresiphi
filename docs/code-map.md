@@ -100,7 +100,8 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
 - For a database, SQLite says where a table starts and which columns it has, and `pages.rs`
   finds the records in the pages of the file.
 - For a PDF, `pdf.rs` goes from page to page, and `pdf/contents.rs` checks that each can be read in
-  full. `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how tall their text
+  full. `pdf/frame.rs` says where a page shows its content and turns places into the edges of a
+  record, `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how tall their text
   is, and `pdf/words.rs` puts them together into words, lines and blocks. All are compiled only with
   the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
@@ -271,7 +272,8 @@ the finished directory into place in one step.
   two exceptions. An XLSX number cell, which the workbook itself stores as a binary double,
   is read to its shortest decimal text and rounded to the scale its binding declares
   ([preview](preview.md)). The place of text on a page of a PDF is
-  calculated from the drawing, and rounded once to hundredths of a point ([PDF sources](pdf.md)).
+  calculated from the drawing, and kept to a ten-thousandth of
+  a point, and rounded once to what a record has ([PDF sources](pdf.md)).
 - **Order does not depend on threads.** `parallel.rs` returns work in the order it was
   handed out, so a run gives the same rows and the same first error on any machine.
 - **A line whose lookup fails is not dropped.** It stays in the output with a status
@@ -309,7 +311,8 @@ inspecting some of them finds too. The smallest file
 for each error is kept in `tests/fixtures/broken_files.json`, because another version of a library
 may write other bytes. The comment at its top says how to see a difference and how to keep a new
 result.
-`tests/pdf.rs` needs the `pdf` feature. It makes its files with `tests/support/pdf.rs`, and
+`tests/pdf.rs` and `tests/pdf_pages.rs`, for the places on turned and cropped pages, need the `pdf`
+feature. They make their files with `tests/support/pdf.rs`, and
 `tests/pdf_feature.rs` checks what a build without the feature says. `tests/pdf_parity.rs` makes
 `tests/fixtures/pdf_words.pdf`, which `tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.

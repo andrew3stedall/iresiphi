@@ -1,6 +1,7 @@
 //! The settings of a PDF binding, and the columns that a PDF has. This is always compiled,
 //! so that a build that cannot read PDF files says so.
 use super::err;
+use crate::columns::PageUnits;
 use crate::model::*;
 use crate::placement::column;
 use serde_json::{Value as Json, json};
@@ -8,7 +9,8 @@ use serde_json::{Value as Json, json};
 const MODE: &str = "mode";
 const OCR: &str = "ocr";
 const FIELD_BBOXES: &str = "field_bboxes";
-pub(super) const PDF_SETTINGS: &[&str] = &[MODE, OCR, FIELD_BBOXES];
+const UNITS: &str = "units";
+pub(super) const PDF_SETTINGS: &[&str] = &[MODE, OCR, FIELD_BBOXES, UNITS];
 
 /// What a word has. A recipe reads each by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,7 @@ const WORD_COLUMNS: [(&str, WordColumn); 11] = [
 pub(super) struct PdfSettings {
     /// Whether each record keeps where on the page it is, for the evidence.
     pub(super) field_bboxes: bool,
+    pub(super) units: PageUnits,
 }
 
 impl PdfSettings {
@@ -53,7 +56,7 @@ impl PdfSettings {
             (MODE, json!("words")),
             (OCR, json!("never")),
             (FIELD_BBOXES, json!(self.field_bboxes)),
-            ("units", json!("points")),
+            (UNITS, json!(self.units)),
         ]
     }
 }
@@ -100,9 +103,19 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
         Some(Json::Bool(keeps)) => *keeps,
         Some(_) => return Err(invalid("field_bboxes must be true or false".into())),
     };
+    let units = match settings.get(UNITS) {
+        None => PageUnits::Points,
+        Some(value) => (value.as_str().and_then(PageUnits::named)).ok_or_else(|| {
+            let known: Vec<_> = PageUnits::ALL.iter().map(|each| each.as_str()).collect();
+            invalid(format!("units must be one of {}", known.join(", ")))
+        })?,
+    };
     let ocr = settings.get(OCR).map(Json::as_str);
     match ocr {
-        Some(Some("never")) => Ok(PdfSettings { field_bboxes }),
+        Some(Some("never")) => Ok(PdfSettings {
+            field_bboxes,
+            units,
+        }),
         // The specified default is `auto`, so leaving it out asks for that.
         None | Some(Some("auto" | "always")) => Err(err(
             "UNSUPPORTED_OPERATION",

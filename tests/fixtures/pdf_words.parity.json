@@ -424,6 +424,542 @@
     "ocr": "never",
     "units": "points"
   },
+  "normalized": {
+    "field_locations": {
+      "block_id": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "confidence": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "line_id": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "origin": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "page": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "text": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "word_id": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "x0": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "x1": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "y0": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ],
+      "y1": [
+        {
+          "bbox": [
+            "0.117647",
+            "0.080030",
+            "0.179765",
+            "0.094045"
+          ],
+          "origin": "native",
+          "page": 1
+        }
+      ]
+    },
+    "formats": {
+      "field_bboxes": true,
+      "mode": "words",
+      "ocr": "never",
+      "units": "normalized"
+    },
+    "rows": [
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "block_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "confidence": {
+          "kind": "null"
+        },
+        "line_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "origin": {
+          "kind": "string",
+          "value": "native"
+        },
+        "page": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "same_text_on": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "text": {
+          "kind": "string",
+          "value": "Invoice"
+        },
+        "word_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "x0": {
+          "kind": "decimal",
+          "value": "0.117647"
+        },
+        "x1": {
+          "kind": "decimal",
+          "value": "0.179765"
+        },
+        "y0": {
+          "kind": "decimal",
+          "value": "0.080030"
+        },
+        "y1": {
+          "kind": "decimal",
+          "value": "0.094045"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "block_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "confidence": {
+          "kind": "null"
+        },
+        "line_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "origin": {
+          "kind": "string",
+          "value": "native"
+        },
+        "page": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "same_text_on": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "text": {
+          "kind": "string",
+          "value": "INV-7"
+        },
+        "word_id": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "x0": {
+          "kind": "decimal",
+          "value": "0.185216"
+        },
+        "x1": {
+          "kind": "decimal",
+          "value": "0.235333"
+        },
+        "y0": {
+          "kind": "decimal",
+          "value": "0.080030"
+        },
+        "y1": {
+          "kind": "decimal",
+          "value": "0.094045"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "string",
+          "value": "same_text ambiguous: 2 qualified candidates"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "ambiguous"
+        },
+        "block_id": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "confidence": {
+          "kind": "null"
+        },
+        "line_id": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "origin": {
+          "kind": "string",
+          "value": "native"
+        },
+        "page": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "same_text_on": {
+          "kind": "null"
+        },
+        "text": {
+          "kind": "string",
+          "value": "Freight"
+        },
+        "word_id": {
+          "kind": "int64",
+          "value": "3"
+        },
+        "x0": {
+          "kind": "decimal",
+          "value": "0.117647"
+        },
+        "x1": {
+          "kind": "decimal",
+          "value": "0.178667"
+        },
+        "y0": {
+          "kind": "decimal",
+          "value": "0.115384"
+        },
+        "y1": {
+          "kind": "decimal",
+          "value": "0.129399"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "block_id": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "confidence": {
+          "kind": "null"
+        },
+        "line_id": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "origin": {
+          "kind": "string",
+          "value": "native"
+        },
+        "page": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "same_text_on": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "text": {
+          "kind": "string",
+          "value": "12.50"
+        },
+        "word_id": {
+          "kind": "int64",
+          "value": "4"
+        },
+        "x0": {
+          "kind": "decimal",
+          "value": "0.184118"
+        },
+        "x1": {
+          "kind": "decimal",
+          "value": "0.233176"
+        },
+        "y0": {
+          "kind": "decimal",
+          "value": "0.115384"
+        },
+        "y1": {
+          "kind": "decimal",
+          "value": "0.129399"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "string",
+          "value": "same_text ambiguous: 2 qualified candidates"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "ambiguous"
+        },
+        "block_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "confidence": {
+          "kind": "null"
+        },
+        "line_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "origin": {
+          "kind": "string",
+          "value": "native"
+        },
+        "page": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "same_text_on": {
+          "kind": "null"
+        },
+        "text": {
+          "kind": "string",
+          "value": "Freight"
+        },
+        "word_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "x0": {
+          "kind": "decimal",
+          "value": "0.117647"
+        },
+        "x1": {
+          "kind": "decimal",
+          "value": "0.178667"
+        },
+        "y0": {
+          "kind": "decimal",
+          "value": "0.080030"
+        },
+        "y1": {
+          "kind": "decimal",
+          "value": "0.094045"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "block_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "confidence": {
+          "kind": "null"
+        },
+        "line_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "origin": {
+          "kind": "string",
+          "value": "native"
+        },
+        "page": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "same_text_on": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "text": {
+          "kind": "string",
+          "value": "1.10"
+        },
+        "word_id": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "x0": {
+          "kind": "decimal",
+          "value": "0.184118"
+        },
+        "x1": {
+          "kind": "decimal",
+          "value": "0.222275"
+        },
+        "y0": {
+          "kind": "decimal",
+          "value": "0.080030"
+        },
+        "y1": {
+          "kind": "decimal",
+          "value": "0.094045"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "block_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "confidence": {
+          "kind": "null"
+        },
+        "line_id": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "origin": {
+          "kind": "string",
+          "value": "native"
+        },
+        "page": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "same_text_on": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "text": {
+          "kind": "string",
+          "value": "café"
+        },
+        "word_id": {
+          "kind": "int64",
+          "value": "3"
+        },
+        "x0": {
+          "kind": "decimal",
+          "value": "0.490196"
+        },
+        "x1": {
+          "kind": "decimal",
+          "value": "0.527255"
+        },
+        "y0": {
+          "kind": "decimal",
+          "value": "0.080030"
+        },
+        "y1": {
+          "kind": "decimal",
+          "value": "0.094045"
+        }
+      }
+    ]
+  },
   "primary": [
     {
       "field_locations": {

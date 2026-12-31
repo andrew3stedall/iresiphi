@@ -1,50 +1,61 @@
 //! Check that a document has all its pages, and that the content of each can be decoded to its
 //! end. The library leaves out a page that it cannot find, draws what comes before damage, and
 //! says nothing, so that text would be missing.
+use super::frame::Inherited;
 use super::invalid;
 use crate::model::Result;
 use flate2::{Decompress, FlushDecompress, Status};
 use hayro_syntax::object::dict::keys::{CONTENTS, KIDS, PAGES, TYPE};
-use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Stream};
 use hayro_syntax::page::Page;
 use hayro_syntax::{Filter, Pdf};
 use std::collections::HashSet;
 
-/// Fail when the document lists a page that is not in the file, as when it was cut off.
-pub(super) fn check_pages(pdf: &Pdf) -> Result<()> {
-    (listed(pdf) == Some(pdf.pages().len()))
-        .then_some(())
-        .ok_or_else(|| {
+/// What each page takes over from those around it, in the order of the pages. Fails when the
+/// document lists a page that is not in the file, as when it was cut off.
+pub(super) fn pages(pdf: &Pdf) -> Result<Vec<Inherited<'_>>> {
+    let (dicts, inherited): (Vec<_>, Vec<_>) = listed(pdf).unwrap_or_default().into_iter().unzip();
+    let read = pdf.pages().iter().map(|page| page.raw());
+    // The same pages in the same order, so that none gets the entries of another.
+    if dicts.is_empty() || !dicts.iter().eq(read) {
+        return Err(
             invalid("the PDF is cut off or damaged, because pages of it are missing")
-                .with_remediation("Get the whole file again, or save the document again as a PDF.")
-        })
+                .with_remediation("Get the whole file again, or save the document again as a PDF."),
+        );
+    }
+    Ok(inherited)
 }
 
-/// How many pages the document lists. None when one of them, or the list, cannot be read.
-fn listed(pdf: &Pdf) -> Option<usize> {
-    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id())?;
-    let mut nodes = vec![catalog.get::<Dict<'_>>(PAGES)?];
-    let mut seen: HashSet<_> = nodes[0].obj_id().into_iter().collect();
-    let mut pages = 0;
-    while let Some(node) = nodes.pop() {
-        let kids = node.get::<Array<'_>>(KIDS)?;
-        let mut found = 0;
-        for kid in kids.iter::<Dict<'_>>() {
-            found += 1;
+/// The pages that the document lists. None when one of them, or the list, cannot be read.
+fn listed(pdf: &Pdf) -> Option<Vec<(Dict<'_>, Inherited<'_>)>> {
+    let xref = pdf.xref();
+    let root = xref
+        .get::<Dict<'_>>(xref.root_id())?
+        .get::<Dict<'_>>(PAGES)?;
+    let mut seen: HashSet<_> = root.obj_id().into_iter().collect();
+    let mut nodes = vec![(
+        root.get::<Array<'_>>(KIDS)?.raw_iter(),
+        Inherited::NOTHING.within(&root),
+    )];
+    let mut pages = Vec::new();
+    while let Some((left, inherited)) = nodes.last_mut() {
+        let Some(kid) = left.next() else {
+            nodes.pop();
+            continue;
+        };
+        let kid = match kid {
             // The library reads each once too, so a list that has itself ends.
-            if kid.obj_id().is_some_and(|id| !seen.insert(id)) {
-                continue;
-            }
-            match kid.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES) {
-                true => nodes.push(kid),
-                false => pages += 1,
-            }
-        }
-        if found != kids.raw_iter().count() {
-            return None;
+            MaybeRef::Ref(id) if !seen.insert(id.into()) => continue,
+            MaybeRef::Ref(id) => xref.get::<Dict<'_>>(id.into())?,
+            MaybeRef::NotRef(object) => object.into_dict()?,
+        };
+        let inherited = inherited.within(&kid);
+        match kid.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES) {
+            true => nodes.push((kid.get::<Array<'_>>(KIDS)?.raw_iter(), inherited)),
+            false => pages.push((kid, inherited)),
         }
     }
-    (pages > 0).then_some(pages)
+    Some(pages)
 }
 
 /// Fail when a part of the content of `page` is no stream, or cannot be decoded.

@@ -36,8 +36,8 @@ pub(super) struct Word {
     pub(super) line: u32,
     pub(super) word: u32,
     pub(super) text: String,
-    /// Its left, top, right and bottom edges in hundredths of a point.
-    pub(super) edges: [i32; 4],
+    /// Its box in points, which can go beyond the page.
+    pub(super) bounds: Rect,
 }
 
 /// The glyphs of a word so far.
@@ -83,7 +83,7 @@ pub(super) fn in_order(glyphs: Vec<Glyph>) -> Result<Vec<Word>> {
                 block,
                 line: number,
                 word: words.len() as u32 + 1,
-                edges: edges(word.bounds)?,
+                bounds: word.bounds,
                 text: word.text,
             });
         }
@@ -247,20 +247,4 @@ fn lines(mut words: Vec<Joined>) -> Vec<Line> {
         }
     }
     lines
-}
-
-/// The edges of a box in hundredths of a point, each rounded once.
-fn edges(bounds: Rect) -> Result<[i32; 4]> {
-    let mut edges = [0; 4];
-    for (edge, value) in edges
-        .iter_mut()
-        .zip([bounds.x0, bounds.y0, bounds.x1, bounds.y1])
-    {
-        let rounded = (value * 100.0).round();
-        if rounded.abs() > f64::from(i32::MAX) {
-            return Err(invalid("text is too far from the page"));
-        }
-        *edge = rounded as i32;
-    }
-    Ok(edges)
 }

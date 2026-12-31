@@ -21,16 +21,18 @@ async function run(t, binding) {
 }
 /** Whole numbers of a record are bigint, and those of the shared results are not. */
 const plain = value => JSON.parse(JSON.stringify(value, (_, each) => typeof each === 'bigint' ? Number(each) : each));
-const rows = golden.rows.map(row => Object.fromEntries(Object.entries(row).map(([name, {kind, value}]) =>
+const typed = rows => rows.map(row => Object.fromEntries(Object.entries(row).map(([name, {kind, value}]) =>
   [name, kind === 'null' ? null : kind === 'int64' ? BigInt(value) : value])));
+const rows = typed(golden.rows);
 const pick = (record, names) => Object.fromEntries(names.map(name => [name, record[name]]));
 const placed = (records, reference) => plain(records.map(record => ({
   ...pick(record[reference], ['source', 'location', 'fingerprint']), field_locations: record.field_locations})));
 
 test('the helper writes the binding of a PDF', () => {
-  const settings = {mode: 'words', ocr: 'never', field_bboxes: true};
+  const settings = {mode: 'words', ocr: 'never', field_bboxes: true, units: 'points'};
   assert.deepEqual(words(), {path: file, adapter: 'pdf', settings});
   assert.deepEqual(words({fieldBboxes: false}).settings, {...settings, field_bboxes: false});
+  assert.deepEqual(words({units: 'normalized'}).settings, {...settings, units: 'normalized'});
   assert.equal(rsp.pdf('a.pdf', {mode: 'words', ocr: 'never'}).path, path.resolve('a.pdf'));
 });
 
@@ -54,6 +56,14 @@ test('the places of the words can be left out', async t => {
   const result = await run(t, words({fieldBboxes: false}));
   assert.deepEqual([...result.rows('words_found')], rows);
   assert.ok(result.evidence().every(record => !('field_locations' in record)));
+});
+
+test('the places can be parts of the page', async t => {
+  const {normalized} = golden;
+  const result = await run(t, words({units: 'normalized'}));
+  assert.deepEqual([...result.rows('words_found')], typed(normalized.rows));
+  assert.deepEqual(plain(result.evidence()[0].field_locations), normalized.field_locations);
+  assert.deepEqual(plain(result.manifest.sources.words.formats), normalized.formats);
 });
 
 test('a PDF that cannot be read fails as in Rust and Python', async t => {
