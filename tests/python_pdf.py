@@ -22,6 +22,7 @@ LONG_TABLES = FIXTURES / 'pdf_long_tables.pdf'
 LONG = json.loads((FIXTURES / 'pdf_long_tables.parity.json').read_text(encoding='utf-8'))
 DOCUMENTS = FIXTURES / 'pdf_documents.pdf'
 LABELED = json.loads((FIXTURES / 'pdf_documents.parity.json').read_text(encoding='utf-8'))
+INVOICES = json.loads((FIXTURES / 'pdf_invoices.parity.json').read_text(encoding='utf-8'))
 KINDS = {'int64': int, 'decimal': Decimal, 'string': str, 'date': date.fromisoformat}
 
 
@@ -56,6 +57,64 @@ def placed(records, reference):
 
 
 class Pdf(unittest.TestCase):
+    def test_one_recipe_reconciles_csv_json_and_pdf(self):
+        labels = {'invoice': {'text': 'Invoice number'}, 'date': {'text': 'Invoice date'}}
+        due = {'text': 'Total due', 'box': (300, 420, -2, 14)}
+        formats = {'date_format': 'DD/MM/YYYY', 'number_format': {'thousands': ','}}
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve()
+            for name, text in INVOICES['files'].items():
+                (folder / name).write_text(text, encoding='utf-8')
+            pdf = folder / 'invoices.pdf'
+            pdf.write_bytes((FIXTURES / 'pdf_invoices.pdf').read_bytes())
+            headers = rsp.pdf(pdf, mode='document', ocr='never', starts_at='invoice',
+                              labels={**labels, 'total': due}, **formats)
+
+            def lines(labels):
+                return rsp.pdf(
+                    pdf, mode='table', ocr='never', labels=labels, starts_at='invoice',
+                    continuation='repeated_header',
+                    columns={'line': 'No.', 'item': 'Item code', 'quantity': 'Qty',
+                             'amount': 'Line total'}, **formats)
+
+            self.assertEqual({'headers': headers['settings'], 'lines': lines(labels)['settings']},
+                             INVOICES['settings'])
+            documents = rsp.json([folder / '1.json', folder / '2.json'])
+            rates = rsp.csv(folder / 'rates.csv')
+            each = {
+                'pdf': (headers, lines(labels)), 'json': (documents, documents),
+                'csv': (rsp.csv(folder / 'headers.csv'), rsp.csv(folder / 'lines.csv'))}
+            recipe = rsp.Recipe(INVOICES['canonical_json'])
+            self.assertEqual(recipe.hash, INVOICES['recipe_hash'])
+            policy = rsp.policy(evidence='full')
+            wanted = {name: [plain(row) for row in rows] for name, rows in INVOICES['rows'].items()}
+            for name, (own, details) in each.items():
+                bindings = {'headers': own, 'lines': details, 'rates': rates}
+                with rsp.run(recipe, bindings, policy) as result:
+                    self.assertEqual({name: list(result.rows(name)) for name in wanted}, wanted)
+                    self.assertEqual(result.manifest['recipe_hash'], INVOICES['recipe_hash'])
+                    if name != 'pdf':
+                        continue
+                    evidence = [{**{key: record[key] for key in ('output', 'status', 'field_locations')},
+                                 'location': record['source']['location']}
+                                for record in result.evidence()]
+                    self.assertEqual(evidence, INVOICES['evidence'])
+                    sources = result.manifest['sources']
+                    self.assertEqual(sources['headers']['shared_read'], INVOICES['shared_read'])
+                    self.assertEqual({key: sources['lines'][key] for key in INVOICES['lines']},
+                                     INVOICES['lines'])
+                rsp.run(recipe, bindings, policy, destination=folder / 'bundle').close()
+                bundle = rsp.read_bundle(folder / 'bundle')
+                kept = [json.loads(row['record_json']) for row in bundle['_evidence']]
+                self.assertEqual([record['field_locations'] for record in kept],
+                                 [record['field_locations'] for record in INVOICES['evidence']])
+            adds = INVOICES['adds_up']
+            with self.assertRaises(rsp.IresiphiError) as raised:
+                rsp.run(rsp.Recipe(adds['canonical_json']),
+                        {'headers': headers, 'lines': lines(adds['labels']), 'rates': rates}, policy)
+            error = {name: getattr(raised.exception, name) for name in adds['error']}
+            self.assertEqual(error, adds['error'])
+
     def test_the_helper_writes_the_binding(self):
         settings = {'mode': 'words', 'ocr': 'never', 'field_bboxes': True, 'units': 'points'}
         self.assertEqual(words(), {'path': str(PDF), 'adapter': 'pdf', 'settings': settings})

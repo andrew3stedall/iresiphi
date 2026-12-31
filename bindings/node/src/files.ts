@@ -252,8 +252,12 @@ export type PdfTableOptions = PdfText & {
   headerRow?: number;
   /** How many rows the names have. A heading over several columns is joined to those below it, as `Price / Unit`. */
   headerRows?: number;
-  /** The names of all columns from the left, for tables without a row of names. `null` is a column that is not read. */
-  columns?: readonly (string | null)[];
+  /**
+   * How the table writes names for which the recipe has others, as `{item: 'Item code'}`. Or a list
+   * with the names of all columns from the left, for tables without a row of names, where `null` is
+   * a column that is not read.
+   */
+  columns?: readonly (string | null)[] | {readonly [name: string]: string};
   /** The columns in which each row that a merged cell covers has its value. In others only the first has it. */
   repeatedColumns?: readonly string[];
   /** The columns whose text can go on over several lines of a row, for rows without lines between them. */
@@ -263,6 +267,14 @@ export type PdfTableOptions = PdfText & {
   continuation?: Continuation;
   /** The row where a table ends, by its text. That row and what is below it are not read. */
   stopAt?: LeaveOut;
+  /**
+   * The labels of the document that its rows have too, such as an invoice number above the table.
+   * A `header` field of the source is one of them also when it is not here. They repeat on every
+   * row, so adding them up is refused.
+   */
+  labels?: Labels;
+  /** The label that has another value for each document of a file. */
+  startsAt?: string;
   /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
   pages?: readonly (number | string)[];
   /** Read only this table of each page, from 1. */
@@ -318,12 +330,15 @@ export type LabelRule = {
   regex: string; text?: undefined;
 });
 
+/** Where the value of each label is, by the name that a field reads. */
+export type Labels = {readonly [label: string]: LabelDirection | LabelRule};
+
 /** Which labels of the documents in a PDF are read, and how. */
 export type PdfDocumentOptions = PdfText & {
   /** Each file is a record, or each part of it that `startsAt` tells apart. A field reads a label by its name. */
   mode: 'document';
   /** Where the values are of labels that do not have them to the right. */
-  labels?: {readonly [label: string]: LabelDirection | LabelRule};
+  labels?: Labels;
   /** The label that has another value for each document of a file. */
   startsAt?: string;
   /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
@@ -365,7 +380,7 @@ export function pdf(path: Files, options: PdfOptions): Binding {
   return file(path, 'pdf', {
     ...settings, header_row: table.headerRow, header_rows: table.headerRows, columns: table.columns,
     repeated_columns: table.repeatedColumns, wrapped_columns: table.wrappedColumns, leave_out: table.leaveOut,
-    continuation: table.continuation, stop_at: table.stopAt, pages: table.pages, table_index: table.tableIndex,
+    continuation: table.continuation, stop_at: table.stopAt, labels: table.labels && rules(table.labels), starts_at: table.startsAt, pages: table.pages, table_index: table.tableIndex,
     crop: table.crop, within_bbox: table.withinBbox, outside_bbox: table.outsideBbox,
     vertical_strategy: table.verticalStrategy, horizontal_strategy: table.horizontalStrategy,
     explicit_vertical_lines: table.explicitVerticalLines, explicit_horizontal_lines: table.explicitHorizontalLines,
@@ -373,7 +388,7 @@ export function pdf(path: Files, options: PdfOptions): Binding {
     intersection_tolerance: table.intersectionTolerance, edge_min_length: table.edgeMinLength, ...written(table)});
 }
 /** The rules of labels with the names that a binding has for their parts. */
-const rules = (labels: NonNullable<PdfDocumentOptions['labels']>) => Object.fromEntries(Object.entries(labels).map(([name, rule]) => {
+const rules = (labels: Labels) => Object.fromEntries(Object.entries(labels).map(([name, rule]) => {
   if (rule === null || typeof rule !== 'object') return [name, rule];
   const {stopAt, valueRegex, ...others} = checked(rule, ['direction', 'text', 'regex', 'box', 'lines', 'stopAt', 'valueRegex', 'take']);
   const all = Object.entries({...others, stop_at: stopAt, value_regex: valueRegex});
@@ -381,7 +396,7 @@ const rules = (labels: NonNullable<PdfDocumentOptions['labels']>) => Object.from
 }));
 const documentAllowed = ['labels', 'startsAt', 'pages', 'crop', 'withinBbox', 'outsideBbox'];
 const tableAllowed = [
-  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'wrappedColumns', 'leaveOut', 'continuation', 'stopAt', 'pages', 'tableIndex', 'crop',
+  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'wrappedColumns', 'leaveOut', 'continuation', 'stopAt', 'labels', 'startsAt', 'pages', 'tableIndex', 'crop',
   'withinBbox', 'outsideBbox', 'verticalStrategy', 'horizontalStrategy', 'explicitVerticalLines', 'explicitHorizontalLines',
   'snapTolerance', 'joinTolerance', 'intersectionTolerance', 'edgeMinLength'];
 

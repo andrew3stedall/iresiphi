@@ -14,7 +14,7 @@ use super::super::one_by_one::OneByOne;
 use super::super::takes::boxed;
 use super::document::Seen;
 use super::frame::Frame;
-use super::going_on::{Again, Before, Counts, Going, Joined, Pending, seems_to_go_on};
+use super::going_on::{Again, Before, Counts, From, Going, Joined, Pending, seems_to_go_on};
 use super::gutters::Extent;
 use super::headings::Box4;
 use super::tables::{Fault, Found, Kind, Part, Table, in_table, of_page, wrong};
@@ -28,6 +28,8 @@ use std::sync::atomic::AtomicBool;
 pub(super) struct Tally {
     /// What was found of the labels of documents, for a source that reads those.
     pub(super) labels: Option<LabelsRead>,
+    /// How many documents there are, and how many without a row, where rows have their labels.
+    documents: Option<(usize, usize)>,
     found: usize,
     read: usize,
     passed_over: usize,
@@ -61,6 +63,13 @@ impl Tally {
 
     pub(super) fn has_enough(&self) -> bool {
         self.has_enough
+    }
+
+    /// Say that a document ends, with so many rows. No table goes on after it.
+    pub(super) fn document(&mut self, rows: usize) {
+        self.ends = None;
+        let (documents, without_rows) = self.documents.unwrap_or_default();
+        self.documents = Some((documents + 1, without_rows + usize::from(rows == 0)));
     }
 
     /// Add what was found on later pages.
@@ -131,6 +140,8 @@ impl Tally {
             read: self.read,
             passed_over: self.passed_over,
             lines_below: self.below,
+            documents: self.documents.map(|(all, _)| all),
+            documents_without_rows: self.documents.map(|(_, without)| without),
             ..self.counts.describe(settings)
         }
     }
@@ -200,8 +211,8 @@ enum Stopped {
 
 /// Where a table has the columns that are read.
 struct Plan<'a> {
-    /// The column of each field, or what the field reads of the place of its record.
-    fields: Vec<std::result::Result<usize, PdfColumn>>,
+    /// Where each field comes from, with what it reads if that is the place of its record.
+    fields: Vec<(From, Option<PdfColumn>)>,
     left_out: NotRecords<'a>,
     repeats: Vec<bool>,
     /// The columns that something is read of.
@@ -321,6 +332,8 @@ impl<'a> Reads<'a> {
                 tally.passed.entry(width).or_insert(place);
                 continue;
             };
+            let top = table.region(page, &seen.frame, 0, None, units).edges[1];
+            going.table(page, top).map_err(in_this)?;
             // Only the first that is read can go on with one of the page before.
             let mut own = match joined {
                 Some(_) => before.take().expect("it was joined to that"),
@@ -439,19 +452,22 @@ impl<'a> Reads<'a> {
                 regions: Vec::new(),
                 others: Vec::new(),
             };
-            for field in &plan.fields {
-                let column = field.as_ref().ok().copied();
+            for (from, place) in &plan.fields {
+                let column = match from {
+                    From::Column(column) => Some(*column),
+                    From::Place | From::Label(_) => None,
+                };
                 if self.settings.field_bboxes {
                     let region = table.region(page, frame, row, column, units);
                     record.regions.push(region);
                 }
-                let text = match field {
-                    Ok(column) => (table.text(row, *column, &plan.repeats))
+                let text = match column {
+                    Some(column) => (table.text(row, column, &plan.repeats))
                         .filter(|text| !text.is_empty())
                         .map(str::to_owned),
-                    Err(place) => Some(self.place(*place, own.origin, number)),
+                    None => place.map(|place| self.place(place, own.origin, number)),
                 };
-                record.fields.push((column, text));
+                record.fields.push((*from, text));
             }
             let given = going.next(Some(record), records);
             given.map_err(Stopped::Other)?;
@@ -472,7 +488,7 @@ impl<'a> Reads<'a> {
     fn wanted(&self) -> impl Iterator<Item = &'a str> {
         let own = self.fields.iter().filter_map(|field| match field {
             TableField::Named(name) => Some(name.as_str()),
-            TableField::Place(..) => None,
+            TableField::Place(..) | TableField::Label(_) => None,
         });
         own.chain(self.tables.named_columns())
     }
@@ -540,8 +556,12 @@ impl<'a> Reads<'a> {
             place(name).into_iter().for_each(|at| repeats[at] = true);
         }
         let fields = self.fields.iter().map(|field| match field {
-            TableField::Named(name) => Ok(place(name).expect("the table has every column")),
-            TableField::Place(_, column) => Err(*column),
+            TableField::Named(name) => {
+                let column = place(name).expect("the table has every column");
+                (From::Column(column), None)
+            }
+            TableField::Place(_, column) => (From::Place, Some(*column)),
+            TableField::Label(label) => (From::Label(*label), None),
         });
         Ok(Some(Plan {
             fields: fields.collect(),

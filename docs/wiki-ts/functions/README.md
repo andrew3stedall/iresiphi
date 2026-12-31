@@ -328,12 +328,14 @@ type PdfTableOptions = PdfText & {
   mode: 'table';
   headerRow?: number;
   headerRows?: number;
-  columns?: readonly (string | null)[];
+  columns?: readonly (string | null)[] | {readonly [name: string]: string};
   repeatedColumns?: readonly string[];
   wrappedColumns?: readonly string[];
   leaveOut?: LeaveOut;
   continuation?: Continuation;
   stopAt?: LeaveOut;
+  labels?: Labels;
+  startsAt?: string;
   pages?: readonly (number | string)[];
   tableIndex?: number;
   crop?: Box;
@@ -359,9 +361,10 @@ type LabelRule = {
   valueRegex?: string;
   take?: 'only' | 'first' | 'last';
 };
+type Labels = {readonly [label: string]: LabelDirection | LabelRule};
 type PdfDocumentOptions = PdfText & {
   mode: 'document';
-  labels?: {readonly [label: string]: LabelDirection | LabelRule};
+  labels?: Labels;
   startsAt?: string;
   pages?: readonly (number | string)[];
   crop?: Box;
@@ -402,6 +405,9 @@ const overPages = rsp.pdf('orders.pdf', {
 });
 const invoices = rsp.pdf('invoice.pdf', {
   mode: 'document', ocr: 'never', labels: {'Bill to': 'below', Notes: {direction: 'below', lines: 3}},
+});
+const linesWithNumber = rsp.pdf('invoice.pdf', {
+  mode: 'table', ocr: 'never', labels: {invoice: {text: 'Invoice number'}}, columns: {item: 'Item code'},
 });
 ```
 

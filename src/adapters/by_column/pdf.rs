@@ -11,7 +11,8 @@
 //! pages one after another.
 //!
 //! For the labels of a document, `labels.rs` finds them on a page, `values.rs` reads what stands
-//! beside each, and `documents.rs` makes one record of the pages of a document.
+//! beside each, and `documents.rs` makes one record of the pages of a document. The rows of a table
+//! can have the labels of their document too, and wait in `going_on.rs` until it ends.
 //!
 //! `containers.rs` checks a file before it is opened, and `contents.rs` that it has all its pages.
 //! `effort.rs` says how much of a damaged file is read for that. `weigh.rs` checks a page before it
@@ -220,12 +221,14 @@ impl Asking<'_, '_> {
         let group = self.reading.group;
         let (source, binding) = group.sources[0];
         let settings = pdf_settings(binding)?;
+        let limits = &self.reading.reader.policy.limits;
         Ok(Wanted {
             fields: pdf_fields(source, binding, &settings)?,
             settings,
             file: self.file,
             most: group.most[0],
-            longest: self.reading.reader.policy.limits.field_bytes,
+            longest: limits.field_bytes,
+            most_held: limits.retained_bytes,
         })
     }
 }

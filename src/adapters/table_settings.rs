@@ -5,6 +5,7 @@ use super::{
     csv_settings::HEADER_ROW,
     err,
     formats::{DATE_FORMAT, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
+    label_settings::{LABELS, STARTS_AT},
     leave_out::{LEAVE_OUT, LeaveOut, STOP_AT},
     page_area::{CROP, IN_ONE, Length, OUTSIDE, PAGES, PageArea, WITHIN, counted, furthest},
 };
@@ -12,7 +13,7 @@ use crate::columns::PageUnits;
 use crate::model::*;
 use crate::names::names;
 use serde_json::{Value as Json, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const VERTICAL: &str = "vertical_strategy";
 const HORIZONTAL: &str = "horizontal_strategy";
@@ -29,7 +30,7 @@ const UPRIGHT_GUIDES: &str = "explicit_vertical_lines";
 const LEVEL_GUIDES: &str = "explicit_horizontal_lines";
 const CONTINUATION: &str = "continuation";
 
-/// The settings that only tables have.
+/// The settings of tables, beside those that every PDF has.
 pub(super) const TABLE_SETTINGS: &[&str] = &[
     VERTICAL,
     HORIZONTAL,
@@ -52,6 +53,8 @@ pub(super) const TABLE_SETTINGS: &[&str] = &[
     CONTINUATION,
     STOP_AT,
     LEAVE_OUT,
+    LABELS,
+    STARTS_AT,
     DATE_FORMAT,
     TIMESTAMP_FORMAT,
     TIMEZONE,
@@ -59,8 +62,10 @@ pub(super) const TABLE_SETTINGS: &[&str] = &[
 ];
 
 /// Those whose values the manifest gets from elsewhere.
-const DESCRIBED_ELSEWHERE: [&str; 5] = [
+const DESCRIBED_ELSEWHERE: [&str; 7] = [
     LEAVE_OUT,
+    LABELS,
+    STARTS_AT,
     DATE_FORMAT,
     TIMESTAMP_FORMAT,
     TIMEZONE,
@@ -126,6 +131,8 @@ pub(super) struct TableSettings {
     /// The number of the table on its page, from 1. All that have the columns when left out.
     pub(super) index: Option<usize>,
     pub(super) naming: Naming,
+    /// How the table writes the names of some columns that the recipe reads by other ones.
+    pub(super) written: BTreeMap<String, String>,
     /// The columns whose merged cells say the same for every row that they cover.
     pub(super) repeated: Vec<String>,
     /// The columns whose text can go on over several lines of one row. None when the binding
@@ -220,7 +227,9 @@ impl TableSettings {
             value.transpose()
         };
         let (row, rows) = (number(HEADER_ROW)?, number(HEADER_ROWS)?);
-        let naming = match get(COLUMNS) {
+        let written = get(COLUMNS).and_then(Json::as_object);
+        let written = written.map(written_names).transpose()?;
+        let naming = match get(COLUMNS).filter(|_| written.is_none()) {
             None => Naming::Header {
                 row: row.unwrap_or(1),
                 rows: rows.unwrap_or(1),
@@ -306,6 +315,7 @@ impl TableSettings {
             area: PageArea::from_binding(binding, units)?,
             index: number(TABLE_INDEX)?,
             naming,
+            written: written.unwrap_or_default(),
             repeated: names(REPEATED)?.unwrap_or_default(),
             wrapped: names(WRAPPED)?,
             upright_guides: guides(UPRIGHT_GUIDES, vertical, VERTICAL)?,
@@ -324,6 +334,11 @@ impl TableSettings {
         }
         settings.described = settings.with_defaults(binding);
         Ok(settings)
+    }
+
+    /// How the table writes the name of a column that the recipe reads.
+    pub(super) fn heading<'n>(&'n self, name: &'n str) -> &'n str {
+        self.written.get(name).map_or(name, String::as_str)
     }
 
     /// The columns that the binding itself names, beside those that the recipe reads.
@@ -360,10 +375,25 @@ impl TableSettings {
     }
 }
 
+fn written_names(names: &serde_json::Map<String, Json>) -> Result<BTreeMap<String, String>> {
+    let names = names.iter().map(|(name, heading)| {
+        let heading = heading.as_str().filter(|text| {
+            !text.is_empty() && text.trim() == *text
+        });
+        let heading = heading.ok_or_else(|| {
+            invalid(format!(
+                "{COLUMNS} must say how the table writes the name of {name}, as a text that does not start or end with a space"
+            ))
+        })?;
+        Ok((name.clone(), heading.to_owned()))
+    });
+    names.collect()
+}
+
 fn columns(value: &Json) -> Result<Vec<Option<String>>> {
     let wrong = || {
         invalid(format!(
-            "{COLUMNS} must be a list with the name of each column of the table from the left, or null for one that is not read"
+            "{COLUMNS} must be a list with the name of each column of the table from the left, or null for one that is not read, or map names of the recipe to those of the table"
         ))
     };
     let names = value.as_array().ok_or_else(wrong)?.iter().map(|name| {

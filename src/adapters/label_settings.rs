@@ -243,10 +243,19 @@ pub(super) struct DocumentSettings {
     described: Vec<(&'static str, Json)>,
 }
 
+/// What the labels are read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LabelsFor {
+    Documents,
+    /// The rows of tables, on which the labels around these are repeated.
+    Rows,
+}
+
 impl DocumentSettings {
     pub(super) fn from_binding(
         binding: &Binding,
         units: PageUnits,
+        read_for: LabelsFor,
         is_place: impl Fn(&str) -> bool,
     ) -> Result<Self> {
         let get = |key: &str| binding.settings.get(key);
@@ -275,14 +284,22 @@ impl DocumentSettings {
                 "Give the label another name in the recipe, and write it in labels with text.",
             ));
         }
-        let keys = [PAGES, CROP, WITHIN, OUTSIDE, LABELS, STARTS_AT];
+        // A part of the page is that of the table, and the labels are around it.
+        let (keys, area) = match read_for {
+            LabelsFor::Documents => (
+                &[PAGES, CROP, WITHIN, OUTSIDE, LABELS, STARTS_AT][..],
+                PageArea::from_binding(binding, units)?,
+            ),
+            LabelsFor::Rows => (&[LABELS, STARTS_AT][..], PageArea::default()),
+        };
         let described = keys
-            .into_iter()
+            .iter()
+            .copied()
             .filter_map(|key| Some((key, get(key)?.clone())));
         Ok(Self {
             labels,
             starts_at,
-            area: PageArea::from_binding(binding, units)?,
+            area,
             described: described.collect(),
         })
     }

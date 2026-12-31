@@ -1,5 +1,5 @@
-// Words and tables of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` makes the
-// file and the results that are compared here.
+// Words and tables of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` and
+// `tests/pdf_reconcile.rs` make the files and the results that are compared here.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -224,6 +224,58 @@ test('documents with labels are what Rust and Python read', async t => {
   }
   await assert.rejects(read(invoices({startsAt: undefined})), error => {
     assert.deepEqual(pick(error.record, Object.keys(golden.without_starts_at)), golden.without_starts_at);
+    return true;
+  });
+});
+
+test('one recipe reconciles CSV, JSON and PDF as in Rust and Python', async t => {
+  const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_invoices.parity.json'), 'utf8'));
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-pdf-')));
+  t.after(() => fs.rmSync(folder, {recursive: true}));
+  const at = name => path.join(folder, name);
+  for (const [name, text] of Object.entries(golden.files)) fs.writeFileSync(at(name), text);
+  fs.copyFileSync(path.join(fixtures, 'pdf_invoices.pdf'), at('invoices.pdf'));
+  const labels = {invoice: {text: 'Invoice number'}, date: {text: 'Invoice date'}};
+  const formats = {dateFormat: 'DD/MM/YYYY', numberFormat: {thousands: ','}};
+  const headers = rsp.pdf(at('invoices.pdf'), {
+    mode: 'document', ocr: 'never', startsAt: 'invoice',
+    labels: {...labels, total: {text: 'Total due', box: [300, 420, -2, 14]}}, ...formats});
+  const lines = labels => rsp.pdf(at('invoices.pdf'), {
+    mode: 'table', ocr: 'never', labels, startsAt: 'invoice', continuation: 'repeated_header',
+    columns: {line: 'No.', item: 'Item code', quantity: 'Qty', amount: 'Line total'}, ...formats});
+  assert.deepEqual({headers: headers.settings, lines: lines(labels).settings}, golden.settings);
+  const rates = rsp.csv(at('rates.csv'));
+  const documents = rsp.json([at('1.json'), at('2.json')]);
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  assert.equal(recipe.hash, golden.recipe_hash);
+  const policy = {evidence: 'full'};
+  const each = {
+    pdf: [headers, lines(labels)], json: [documents, documents],
+    csv: [rsp.csv(at('headers.csv')), rsp.csv(at('lines.csv'))]};
+  for (const [name, [own, details]] of Object.entries(each)) {
+    const bindings = {headers: own, lines: details, rates};
+    const result = await rsp.run(recipe, bindings, {policy});
+    t.after(() => result.close());
+    for (const [output, rows] of Object.entries(golden.rows)) {
+      assert.deepEqual([...result.rows(output)], typed(rows));
+    }
+    assert.equal(result.manifest.recipe_hash, golden.recipe_hash);
+    if (name !== 'pdf') continue;
+    const evidence = plain([...result.evidence()]).map(({output, status, source, field_locations}) =>
+      ({output, status, location: source.location, field_locations}));
+    assert.deepEqual(evidence, golden.evidence);
+    const {sources} = plain(result.manifest);
+    assert.deepEqual(sources.headers.shared_read, golden.shared_read);
+    assert.deepEqual(pick(sources.lines, Object.keys(golden.lines)), golden.lines);
+    (await rsp.run(recipe, bindings, {policy, destination: at('bundle')})).close();
+    const kept = (await rsp.readBundle(at('bundle')))._evidence.map(row => JSON.parse(row.record_json));
+    assert.deepEqual(kept.map(record => record.field_locations), golden.evidence.map(record => record.field_locations));
+  }
+  const adds = new rsp.Recipe(golden.adds_up.canonical_json);
+  t.after(() => adds.close());
+  await assert.rejects(rsp.run(adds, {headers, lines: lines(golden.adds_up.labels), rates}, {policy}), error => {
+    assert.deepEqual(pick(error.record, Object.keys(golden.adds_up.error)), golden.adds_up.error);
     return true;
   });
 });

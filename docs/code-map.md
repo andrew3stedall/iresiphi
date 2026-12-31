@@ -121,7 +121,8 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   `pdf/going_on.rs` joins the parts of a table over several pages, and `pdf/in_order.rs` hands on
   the pages in order when several threads draw them.
   For documents, `pdf/labels.rs` finds the labels on a page, `pdf/values.rs` reads what is beside,
-  below or above each, and `pdf/documents.rs` makes one record of the pages of a document.
+  below or above each, and `pdf/documents.rs` makes one record of the pages of a document. The rows
+  of a table can have these labels too. They wait in `pdf/going_on.rs` until their document ends.
   `pdf/look.rs` goes through a file for `inspect`, in place of `pdf.rs`, and
   `pdf/look_labels.rs` through its labels, some of which it proposes. All are
   compiled only with the `pdf` feature.
@@ -181,8 +182,8 @@ the order of the recipe and file by file, although they were read at the same ti
 - `xlsx_place.rs` finds the cells of a workbook that a binding names by a sheet, a named
   range or a table.
 - `csv_settings.rs`, `xlsx_settings.rs` and `pdf_settings.rs` read the settings of a binding,
-  `table_settings.rs` those that only tables of a PDF have, `label_settings.rs` those that only
-  documents with labels have, `page_area.rs` those of both, which say what part of the pages is read, and
+  `table_settings.rs` those that only tables of a PDF have, `label_settings.rs` those for labels,
+  `page_area.rs` those that say what part of the pages is read, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
   that the binding says is written another way.
@@ -339,11 +340,13 @@ result.
 `tests/pdf_inspect.rs`, for what `inspect` says of a file, `tests/pdf_modes.rs`, for lines and
 blocks, `tests/pdf_pages.rs`, for the places on turned and cropped pages,
 `tests/pdf_tables.rs`, for tables with drawn lines, `tests/pdf_text_tables.rs`, for those without,
-`tests/pdf_long_tables.rs`, for those over several pages, and `tests/pdf_documents.rs`, for labels, need the `pdf` feature. They make their files
+`tests/pdf_long_tables.rs`, for those over several pages, `tests/pdf_documents.rs`, for labels, and
+`tests/pdf_reconcile.rs`, for one recipe that reads CSV, JSON and a PDF with labels on its rows, need the `pdf` feature. They make their files
 with `tests/support/pdf.rs`, `tests/support/pdf_tables.rs` and `tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
 says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf`, `pdf_inspect.pdf`, `pdf_tables.pdf`,
 `pdf_text_tables.pdf`, `pdf_long_tables.pdf` and `pdf_documents.pdf`, which
-`tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.
+`tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too, as they do `pdf_invoices.pdf`
+from `tests/pdf_reconcile.rs`.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.

@@ -84,14 +84,16 @@ rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, 
 - **`field_bboxes`** *(optional, default `True`)*: Whether [evidence](../classes/run-result.md#evidence) has `field_locations`, which says where on the page each field comes from. `False` takes less memory.
 - **`units`** *(optional, default `"points"`)*: `"points"` gives places in points from the top left of the visible page, with 2 decimal places. `"normalized"` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
 
-These are only for `mode="document"`, and [PDF sources](../../pdf.md#documents-with-labels) explains them:
+These are for `mode="document"`, and for labels that the [rows of a table](../../pdf.md#labels-on-the-rows-of-a-table) have. [PDF sources](../../pdf.md#documents-with-labels) explains them:
 
 - **`labels`** *(optional)*: Where the value of a label is, when it is not to the right: `{"Bill to": "below"}`, or a dict with `direction`, `text`, `regex`, `box`, `lines`, `stop_at`, `value_regex` and `take`.
 - **`starts_at`** *(optional)*: The label that has another value for each document of a file. Without it, each file is one document.
 
+On the rows of a table a label repeats, so adding it up is refused with `GRAIN_VIOLATION`.
+
 `pages`, `crop`, `within_bbox`, `outside_bbox` and the formats are for documents and tables. All others are only for `mode="table"`, and [PDF sources](../../pdf.md#tables) explains them:
 
-- **`header_row`**, **`header_rows`**, **`columns`** *(optional)*: Where the column names are, or the names themselves from the left. A heading over several columns gives names such as `Price / Unit`.
+- **`header_row`**, **`header_rows`**, **`columns`** *(optional)*: Where the column names are, or the names themselves: a list of them from the left, or `{"item": "Item code"}` where the table has another name than the recipe. A heading over several columns gives names such as `Price / Unit`.
 - **`repeated_columns`** *(optional)*: The columns in which every row that a merged cell covers has its value. In others only the first row has it. Without lines, an empty cell has the last value above it.
 - **`wrapped_columns`** *(optional)*: The columns whose text can go on over several lines of a row, for tables without lines between the rows, or cut by a page break.
 - **`leave_out`** *(optional)*: Rows that are not records, such as subtotals, as for `csv`.
@@ -278,6 +280,36 @@ with rsp.run(rsp.recipe("invoices", found), bindings) as result:
 INV-7 2026-12-31 Jane Citizen Hex bolt 1250.50
 INV-7 2026-12-31 Jane Citizen Washer 3.00
 INV-8 2027-01-01 Hilltop Stores Wall anchor 10.00
+```
+
+The rows of the table can have the labels themselves, so a recipe that reads the same lines from CSV or JSON needs no change for a PDF. The file [pdf_invoices.pdf](../../../tests/fixtures/pdf_invoices.pdf) has two invoices, and the table of the first goes over two pages:
+
+```python
+class Line(rsp.Record, identity=["invoice", "line"]):
+    invoice = rsp.text()
+    line = rsp.integer()
+    item = rsp.text()
+    amount = rsp.decimal()
+
+
+lines = rsp.source("lines", Line, array="/lines", header={"invoice": "/invoice"})
+found = rsp.output("found", one_row_per=lines,
+                   columns={"invoice": lines.invoice, "item": lines.item, "amount": lines.amount})
+binding = rsp.pdf("pdf_invoices.pdf", mode="table", ocr="never", continuation="repeated_header",
+                  labels={"invoice": {"text": "Invoice number"}}, starts_at="invoice",
+                  columns={"line": "No.", "item": "Item code", "amount": "Line total"},
+                  number_format={"thousands": ","})
+with rsp.run(rsp.recipe("lines", found), {"lines": binding}) as result:
+    for row in result.rows("found"):
+        print(row["invoice"], row["item"], row["amount"])
+```
+
+```text
+INV-7 BOLT 1250.00
+INV-7 WASHER 5.50
+INV-7 GLUE 3.00
+INV-8 BOLT 26.00
+INV-8 WASHER 4.00
 ```
 
 ---

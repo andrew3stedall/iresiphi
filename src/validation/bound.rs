@@ -8,6 +8,7 @@ use crate::engine::RunStatus;
 use crate::model::*;
 use crate::names::names;
 use serde_json::{Value as Json, json};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -31,6 +32,19 @@ pub(crate) fn check_files_have_sources(recipe: &Recipe, bindings: &Bindings) -> 
         "UNKNOWN_SOURCE",
         format!("a file is given for {unknown}, and the recipe has no such source; {hint}"),
     ))
+}
+
+/// `recipe` as `bindings` make it. The labels of a document that these repeat on the rows of its
+/// tables may not be added up either, which the recipe by itself does not say. Its hash is still
+/// that of the recipe as written.
+pub(crate) fn as_bound<'r>(recipe: &'r Recipe, bindings: &Bindings) -> Result<Cow<'r, Recipe>> {
+    let bound = crate::adapters::with_repeated_labels(recipe, bindings)?;
+    if let Cow::Owned(own) = &bound
+        && let Some(error) = validate(own).error()
+    {
+        return Err(error);
+    }
+    Ok(bound)
 }
 
 /// Whether the files, the limits and the policy let a run start. With `inspect` it
@@ -328,7 +342,8 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
 }
 
 fn access_check(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Check {
-    let feasibility = bound_feasibility(recipe, bindings, policy, true);
+    let feasibility =
+        as_bound(recipe, bindings).and_then(|_| bound_feasibility(recipe, bindings, policy, true));
     Check {
         id: "access".into(),
         status: if feasibility.is_ok() {
@@ -450,7 +465,8 @@ fn checks_of_run(run: crate::engine::RunReport) -> Vec<Check> {
 /// Describe bound placement without opening source files or performing data checks.
 pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Json {
     let mut explanation = explain(recipe);
-    let feasibility = bound_feasibility(recipe, bindings, policy, false);
+    let feasibility =
+        as_bound(recipe, bindings).and_then(|_| bound_feasibility(recipe, bindings, policy, false));
     let feasible = feasibility.is_ok();
     let diagnostic = feasibility
         .err()
