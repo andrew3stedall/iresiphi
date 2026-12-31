@@ -1170,8 +1170,29 @@ pub struct Limits {
     /// Omitted from serialized JSON when unset so the default profile is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statement_timeout_secs: Option<u64>,
+    /// Pages of one PDF file. Left out of serialized JSON when unset, like the two below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_pages: Option<usize>,
+    /// Bytes that the tables of one PDF file unpack to, and those that one page of it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_stream_bytes: Option<usize>,
+    /// Bytes of text that one page of a PDF shows, as its content has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_tokens: Option<usize>,
 }
 impl Limits {
+    /// Effective number of pages of one PDF file.
+    pub fn pdf_pages(&self) -> usize {
+        self.pdf_pages.unwrap_or(100_000)
+    }
+    /// Effective number of unpacked bytes for the tables, and for each page, of a PDF file.
+    pub fn pdf_stream_bytes(&self) -> usize {
+        self.pdf_stream_bytes.unwrap_or(256 << 20)
+    }
+    /// Effective number of bytes of shown text for each page of a PDF file.
+    pub fn pdf_tokens(&self) -> usize {
+        self.pdf_tokens.unwrap_or(250_000)
+    }
     /// Effective connection timeout for networked connectors.
     pub fn connect_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.connect_timeout_secs.unwrap_or(15).max(1))
@@ -1211,6 +1232,9 @@ impl Default for Limits {
             transfer_keys: 10_000,
             connect_timeout_secs: None,
             statement_timeout_secs: None,
+            pdf_pages: None,
+            pdf_stream_bytes: None,
+            pdf_tokens: None,
         }
     }
 }

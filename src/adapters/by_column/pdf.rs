@@ -2,18 +2,22 @@
 //! itself has. `document.rs` opens a file and gives the words of its pages, and `records.rs` makes
 //! the words, lines or blocks that a source reads of them.
 //!
-//! `contents.rs` checks that everything can be read in full, `frame.rs` says where a page shows
-//! its content, `glyphs.rs` goes through the drawing of a page, `fonts.rs` says how tall its text
-//! is, and `words.rs` puts the glyphs together.
+//! `containers.rs` checks a file before it is opened, and `contents.rs` that it has all its pages.
+//! `weigh.rs` checks a page before it is drawn, and both unpack streams with `unpacked.rs`.
+//! `frame.rs` says where a page shows its content, `glyphs.rs` goes through the drawing of a page,
+//! `fonts.rs` says how tall its text is, and `words.rs` puts the glyphs together.
 //!
 //! Several threads take some pages each. The words of a page go to every source before the next
 //! page is read, so that no thread holds more than those of one page.
+mod containers;
 mod contents;
 mod document;
 mod fonts;
 mod frame;
 mod glyphs;
 mod records;
+mod unpacked;
+mod weigh;
 mod words;
 
 #[cfg(test)]
@@ -92,7 +96,10 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
         return;
     };
     let accessed = Instant::now();
-    let opened = first.reading.open(first.file);
+    let opened = match check_cancel(first.reading.reader.cancel) {
+        Ok(()) => first.reading.open(first.file),
+        Err(error) => Err((0, boxed(error))),
+    };
     let size = match &opened {
         Ok(opened) => opened.len,
         Err((size, _)) => *size,
@@ -129,7 +136,8 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
         return;
     };
     let (cancel, splits) = (first.reading.reader.cancel, first.reading.splits);
-    let document = match caught(|| Document::open(text.slice(..len), cancel)) {
+    let limits = &first.reading.reader.policy.limits;
+    let document = match caught(|| Document::open(text.slice(..len), limits, cancel)) {
         Ok(document) => document,
         Err((error, mut panic)) => {
             for (one, _) in sources {
@@ -243,8 +251,9 @@ impl<'a, 'r: 'a> File<'a, 'r> {
             Records::new(wanted, records)
         });
         let mut sources: Vec<_> = sources.collect();
-        let cancel = self.sources[0].0.reading.reader.cancel;
-        let mut fonts = self.document.fonts();
+        let reader = self.sources[0].0.reading.reader;
+        let (limits, cancel) = (&reader.policy.limits, reader.cancel);
+        let mut kept = self.document.kept();
         for page in pages {
             let mut open: Vec<_> = sources.iter_mut().filter_map(Records::open).collect();
             if open.is_empty() {
@@ -252,7 +261,7 @@ impl<'a, 'r: 'a> File<'a, 'r> {
             }
             let words = caught(|| {
                 check_cancel(cancel)?;
-                self.document.words(page, &mut fonts)
+                self.document.words(page, &mut kept, limits, cancel)
             });
             match words {
                 Ok((frame, words)) => {

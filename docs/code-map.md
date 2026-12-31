@@ -102,8 +102,9 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
 - For PDF files, `pdf.rs` reads each file once for all sources of the run that read it, and shares
   its pages out over the threads. `pdf/document.rs` opens a file and gives the words of a page, and
   `pdf/records.rs` makes the words, lines or blocks that one source reads of them. For that,
-  `pdf/contents.rs` checks that each page can be read in full and finds what it takes over from
-  those around it. `pdf/frame.rs` says where a page shows its content and turns places into the
+  `pdf/containers.rs` checks a file before the library opens it, `pdf/contents.rs` that it has all
+  its pages, and `pdf/weigh.rs` how much a page takes before it is drawn. The last also unpacks the
+  content of the page. `pdf/unpacked.rs` unpacks streams for them with a limit. `pdf/frame.rs` says where a page shows its content and turns places into the
   edges of a record, `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how
   tall their text is, and `pdf/words.rs` puts them together into words, lines and blocks. All are
   compiled only with the `pdf` feature.
@@ -315,6 +316,7 @@ for each error is kept in `tests/fixtures/broken_files.json`, because another ve
 may write other bytes. The comment at its top says how to see a difference and how to keep a new
 result.
 `tests/pdf.rs`, `tests/pdf_files.rs`, for several files and several sources of one file,
+`tests/pdf_hostile.rs`, for files that are damaged, encrypted or made to take too much,
 `tests/pdf_modes.rs`, for lines and blocks, and `tests/pdf_pages.rs`, for the places on turned and
 cropped pages, need the `pdf` feature. They make their files with `tests/support/pdf.rs` and
 `tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature

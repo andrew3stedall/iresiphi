@@ -429,6 +429,9 @@ When limits are omitted, the byte budget is one quarter of available memory, wit
 | `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |
 | `connect_timeout_secs` | `15` (optional) | Connection timeout in seconds for remote database and cloud adapters (minimum 1). |
 | `statement_timeout_secs` | `60` (optional) | Statement or request timeout in seconds for remote database and cloud adapters (minimum 1). |
+| `pdf_pages` | `100_000` (optional) | Maximum pages of one PDF file. |
+| `pdf_stream_bytes` | `268_435_456` (256 MiB, optional) | Maximum bytes that the tables of one PDF file unpack to, and by itself that each page takes to draw. See [PDF sources](../../pdf.md#limits). |
+| `pdf_tokens` | `250_000` (optional) | Maximum bytes of text that one page of a PDF shows. |
 
 ### Returns
 

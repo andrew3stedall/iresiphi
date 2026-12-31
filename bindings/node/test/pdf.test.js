@@ -12,10 +12,10 @@ const file = path.join(fixtures, 'pdf_words.pdf');
 const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_words.parity.json'), 'utf8'));
 const words = (options = {}) => rsp.pdf(file, {mode: 'words', ocr: 'never', ...options});
 
-async function run(t, binding) {
+async function run(t, binding, policy = {}) {
   const recipe = new rsp.Recipe(golden.canonical_json);
   t.after(() => recipe.close());
-  const result = await rsp.run(recipe, {words: binding, others: words()}, {policy: {evidence: 'full'}});
+  const result = await rsp.run(recipe, {words: binding, others: words()}, {policy: {evidence: 'full', ...policy}});
   t.after(() => result.close());
   return result;
 }
@@ -111,4 +111,15 @@ test('a PDF that cannot be read fails as in Rust and Python', async t => {
   const cutOff = path.join(root, 'cut_off.pdf');
   fs.writeFileSync(cutOff, fs.readFileSync(file).subarray(0, golden.cut_off_at));
   assert.deepEqual(await failure(rsp.pdf(cutOff, {mode: 'words', ocr: 'never'})), golden.errors.cut_off);
+});
+
+test('a limit can be set', async t => {
+  for (const limit of ['pdf_pages', 'pdf_stream_bytes', 'pdf_tokens']) {
+    await assert.rejects(run(t, words(), {limits: {[limit]: 1}}), error => {
+      assert.equal(error.code, 'RESOURCE_LIMIT');
+      return error.message.includes(`limits.${limit}`);
+    });
+    const result = await run(t, words(), {limits: {[limit]: 100_000}});
+    assert.equal(result.manifest.limits[limit], 100_000n);
+  }
 });

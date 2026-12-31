@@ -19,9 +19,10 @@ def words(**settings):
     return rsp.pdf(PDF, **{'mode': 'words', 'ocr': 'never', **settings})
 
 
-def run(binding):
+def run(binding, **policy):
     recipe = rsp.Recipe(GOLDEN['canonical_json'])
-    return rsp.run(recipe, {'words': binding, 'others': words()}, rsp.policy(evidence='full'))
+    policy = rsp.policy(evidence='full', **policy)
+    return rsp.run(recipe, {'words': binding, 'others': words()}, policy)
 
 
 def plain(row):
@@ -108,9 +109,9 @@ class Pdf(unittest.TestCase):
                 self.assertEqual(list(result.rows('texts')), [plain(row) for row in golden['rows']])
                 self.assertEqual(placed(result.evidence(), 'source'), golden['primary'])
 
-    def failure(self, binding):
+    def failure(self, binding, **policy):
         with self.assertRaises(rsp.IresiphiError) as raised:
-            run(binding)
+            run(binding, **policy)
         return {name: raised.exception.record[name] for name in ('code', 'phase', 'message', 'remediation')}
 
     def test_errors_parity(self):
@@ -122,6 +123,14 @@ class Pdf(unittest.TestCase):
             file = Path(directory).resolve() / 'cut_off.pdf'
             file.write_bytes(PDF.read_bytes()[:GOLDEN['cut_off_at']])
             self.assertEqual(self.failure(rsp.pdf(file, mode='words', ocr='never')), GOLDEN['errors']['cut_off'])
+
+    def test_a_limit_can_be_set(self):
+        for limit in ('pdf_pages', 'pdf_stream_bytes', 'pdf_tokens'):
+            failure = self.failure(words(), limits={limit: 1})
+            self.assertEqual(failure['code'], 'RESOURCE_LIMIT')
+            self.assertTrue(failure['message'].endswith(f'limits.{limit}'), failure['message'])
+            self.assertEqual(run(words(), limits={limit: 100_000}).manifest['limits'][limit], 100_000)
+        self.assertNotIn('pdf_pages', run(words()).manifest['limits'])
 
 
 if __name__ == '__main__':

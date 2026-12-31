@@ -158,7 +158,9 @@ The policy sets allowed read and output roots and admission limits. When limits 
 | `transfer_keys` | 10,000 | Key values one transfer may send to a PostgreSQL lookup target (see [PostgreSQL sources](#postgresql-sources) and [slice 5](spec/slice-5.md)); never more than 32,766 |
 | `connect_timeout_secs` | 15 s (optional) | Connection timeout for remote database and cloud adapters (minimum 1 s) |
 | `statement_timeout_secs` | 60 s (optional) | Statement or request timeout for remote database and cloud adapters (minimum 1 s) |
-
+| `pdf_pages` | 100,000 (optional) | Pages of one PDF file |
+| `pdf_stream_bytes` | 256 MiB (optional) | What the tables of one PDF file unpack to, and by itself what each page takes to draw. See [PDF sources](pdf.md#limits) |
+| `pdf_tokens` | 250,000 (optional) | Bytes of text that one page of a PDF shows |
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Sources are read into columns, lookup keys matched across dynamically partitioned buckets (`key_partitions.rs`), output lines built, and groups reduced on worker threads, up to six for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 

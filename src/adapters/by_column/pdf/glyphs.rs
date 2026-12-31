@@ -1,4 +1,5 @@
 //! Go through the drawing of a page, and take the glyphs that it shows with their places.
+use super::super::super::check_cancel;
 use super::fonts::Fonts;
 use super::frame::{Frame, snap, snap_point};
 use super::unsupported;
@@ -8,9 +9,11 @@ use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, SoftMask,
-    interpret_page,
+    interpret, interpret_page,
 };
+use hayro_syntax::content::TypedIter;
 use hayro_syntax::page::Page;
+use std::sync::atomic::AtomicBool;
 
 /// Glyphs are drawn in thousandths of the size of their font.
 const EM: f64 = 1000.0;
@@ -29,13 +32,15 @@ pub(super) struct Glyph {
     pub(super) bounds: Rect,
 }
 
-/// The glyphs of a page in the order they are drawn, without those beside its visible area.
+/// The glyphs of a page with this `content`, in the order they are drawn, without those beside its
+/// visible area. The page itself would unpack its content again, and keep it.
 pub(super) fn of_page<'a>(
     page: &Page<'a>,
+    content: &[u8],
     frame: &Frame,
     fonts: &mut Fonts<'a>,
+    cancel: &AtomicBool,
 ) -> Result<Vec<Glyph>> {
-    fonts.start_page(page);
     let visible = frame.visible();
     let settings = fonts.settings.clone();
     let cache = fonts.interpreter.clone();
@@ -44,8 +49,16 @@ pub(super) fn of_page<'a>(
         fonts,
         glyphs: Vec::new(),
         visible,
+        cancel,
         error: None,
     };
+    interpret(
+        TypedIter::new(content),
+        page.resources(),
+        &mut context,
+        &mut shown,
+    );
+    // What is left are its annotations.
     interpret_page(page, &mut context, &mut shown);
     match shown.error {
         Some(error) => Err(error),
@@ -58,11 +71,13 @@ struct Shown<'f, 'a> {
     fonts: &'f mut Fonts<'a>,
     glyphs: Vec<Glyph>,
     visible: Rect,
+    cancel: &'f AtomicBool,
     error: Option<Error>,
 }
 
 impl<'a> Shown<'_, 'a> {
     fn run(&mut self, run: &GlyphRun<'_, 'a>, to_page: Affine) -> Result<()> {
+        check_cancel(self.cancel)?;
         if run.writing_mode() != WritingMode::Horizontal {
             return Err(unsupported("vertical text is not supported"));
         }

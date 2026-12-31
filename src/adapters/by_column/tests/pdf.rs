@@ -23,13 +23,26 @@ fn read_files(
     limits: &Limits,
     threads: usize,
 ) -> std::result::Result<serde_json::Value, String> {
+    let files = files.iter().enumerate().map(|(file, pages)| {
+        let contents: Vec<_> = (0..*pages).map(|page| content(file, page)).collect();
+        let pages: Vec<_> = contents.iter().map(|one| (one.0, one.1.as_str())).collect();
+        support::pages(support::HELVETICA, &pages, &[])
+    });
+    read_bytes(files.collect(), sources, limits, threads)
+}
+
+/// [`read_files`] of files with these bytes.
+fn read_bytes(
+    files: Vec<Vec<u8>>,
+    sources: &Sources<'_>,
+    limits: &Limits,
+    threads: usize,
+) -> std::result::Result<serde_json::Value, String> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let path = |file: usize| root.join(format!("{file}.pdf"));
-    for (file, pages) in files.iter().enumerate() {
-        let contents: Vec<_> = (0..*pages).map(|page| content(file, page)).collect();
-        let pages: Vec<_> = contents.iter().map(|one| (one.0, one.1.as_str())).collect();
-        std::fs::write(path(file), support::pages(support::HELVETICA, &pages, &[])).unwrap();
+    for (file, bytes) in files.into_iter().enumerate() {
+        std::fs::write(path(file), bytes).unwrap();
     }
     let id = |at: usize| format!("source{at}");
     let documents = (0..sources.len()).map(|at| {
@@ -215,6 +228,76 @@ fn threads_do_not_change_which_of_several_limits_is_said() {
     for threads in [2, 2, 2, 4, 4, 8] {
         for _ in 0..5 {
             assert_eq!(read(threads), alone, "{threads} threads");
+        }
+    }
+}
+
+#[test]
+fn the_first_page_that_is_wrong_is_said_whatever_is_wrong_with_it() {
+    let _one = lock(&ONE);
+    let limits = Limits {
+        pdf_stream_bytes: Some(4000),
+        pdf_tokens: Some(90),
+        ..Limits::default()
+    };
+    for (from, code, said) in [
+        (
+            0,
+            "INVALID_PDF",
+            "page 3: the content of the page cannot be decoded",
+        ),
+        (
+            3,
+            "RESOURCE_LIMIT",
+            "page 15: PDF stream bytes exceed limits.pdf_stream_bytes",
+        ),
+        (
+            15,
+            "RESOURCE_LIMIT",
+            "page 28: PDF text tokens exceed limits.pdf_tokens",
+        ),
+    ] {
+        let content = |_, page: usize| match page {
+            // Damaged, with too much content, and with too much text.
+            2 if from <= 2 => ("/Contents 999 0 R", String::new()),
+            14 if from <= 14 => ("", " ".repeat(5000)),
+            27 => ("", support::at(72, 72, &"long ".repeat(20))),
+            _ => ("", support::at(72, 72, &format!("word{page}"))),
+        };
+        for threads in [1, 2, 4, 8] {
+            let read = read_files((&[40], &content), &[("words", &[0])], &limits, threads);
+            let error = read.unwrap_err();
+            assert!(error.ends_with(&format!("{code} {said}")), "{error}");
+        }
+    }
+}
+
+#[test]
+fn what_is_very_deep_can_be_read_on_any_thread() {
+    let _one = lock(&ONE);
+    // As many forms and arrays inside of each other as are read at all.
+    let next = |form: usize| format!("/Resources<</XObject<</X {} 0 R>>>>", 4 + form);
+    let form = |own: &str, content: &str| {
+        let entries = format!("/Subtype/Form/BBox[0 0 612 792]{own}");
+        support::stream(&entries, content)
+    };
+    let mut forms: Vec<_> = (0..31).map(|at| form(&next(at), "/X Do")).collect();
+    let fonts = format!("/Resources<</Font<<{}>>>>", support::HELVETICA);
+    forms.push(form(&fonts, &support::at(72, 72, "deep")));
+    let nested = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
+    let entries = format!("/Nested {}", nested(500));
+    for depth in [500, 5000] {
+        let nested = nested(depth);
+        let content = format!("/X Do {nested} TJ /P <</A {nested}>> BDC EMC");
+        let bytes = support::pages(support::HELVETICA, &[(&entries, &content)], &forms);
+        for threads in [1, 4] {
+            let read = read_bytes(
+                vec![bytes.clone()],
+                &[("words", &[0])],
+                &Limits::default(),
+                threads,
+            );
+            assert!(read.unwrap().to_string().contains("deep"));
         }
     }
 }

@@ -3,28 +3,42 @@
 //! the one is found that gives the same glyphs for the codes of a text.
 use hayro_font::{CharCode, Font, FontCache, FontGlyph, GlyphId, StandardFont};
 use hayro_interpret::font::{Glyph, PositionedGlyph};
-use hayro_interpret::{InterpreterCache, InterpreterSettings};
-use hayro_syntax::Pdf;
+use hayro_interpret::{InterpreterCache, InterpreterSettings, RenderContent};
 use hayro_syntax::object::dict::keys::{
     ASCENT, BASE_FONT, DESCENDANT_FONTS, DESCENT, FONT, FONT_BBOX, FONT_DESC, FONT_MATRIX, FORM,
     RESOURCES, SUBTYPE, TYPE0, TYPE3, XOBJECT,
 };
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Rect, Stream};
+use hayro_syntax::object::{Array, Dict, Name, Rect, Stream};
 use hayro_syntax::page::Page;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-/// The fonts of a document.
+/// The fonts of a page, and those of the pages before it that are kept.
 pub(super) struct Fonts<'a> {
-    pdf: &'a Pdf,
     pub(super) settings: InterpreterSettings,
     pub(super) interpreter: InterpreterCache<'a>,
     cache: FontCache<'a>,
     /// Those that the page and the forms on it name.
-    of_page: Vec<Known<'a>>,
-    /// All of the file, once a page shows text in one that is not among those: a note or a
-    /// pattern on the page has fonts of its own.
-    of_file: Option<Vec<Known<'a>>>,
+    of_page: Choice<'a>,
+    /// All that the page can show, which are only looked at when text is in none of those: a note
+    /// or a pattern on the page has fonts of its own.
+    others: Vec<Dict<'a>>,
+    of_others: Option<Choice<'a>>,
 }
+
+/// Fonts of which one is looked for.
+#[derive(Default)]
+struct Choice<'a> {
+    fonts: Vec<Known<'a>>,
+    /// Those that are drawn from the same.
+    by_program: HashMap<Option<u128>, Vec<usize>>,
+    /// Those that have a glyph, for the glyphs that were looked for.
+    with_glyph: HashMap<Wanted, Rc<[usize]>>,
+}
+
+/// All that can be compared of a glyph: what it is drawn from, its number there, its code and
+/// how far the text moves on.
+type Wanted = (Option<u128>, Option<GlyphId>, u32, u32);
 
 /// A font, and how far its text rises above the baseline and falls below it, in thousandths
 /// of its size.
@@ -51,18 +65,22 @@ pub(super) struct Metrics<'a> {
 const HELVETICA: (f64, f64) = (718.0, -207.0);
 
 impl<'a> Fonts<'a> {
-    pub(super) fn new(pdf: &'a Pdf) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            pdf,
-            settings: InterpreterSettings::default(),
+            settings: InterpreterSettings {
+                render_content: RenderContent::ANNOTATIONS,
+                ..InterpreterSettings::default()
+            },
             interpreter: InterpreterCache::new(),
             cache: FontCache::new(),
-            of_page: Vec::new(),
-            of_file: None,
+            of_page: Choice::default(),
+            others: Vec::new(),
+            of_others: None,
         }
     }
 
-    pub(super) fn start_page(&mut self, page: &Page<'a>) {
+    /// Get ready for the text of `page`, which can show no other fonts than `all`.
+    pub(super) fn start_page(&mut self, page: &Page<'a>, all: Vec<Dict<'a>>) {
         let resources = page.resources();
         let (mut fonts, mut forms) = (Vec::new(), Vec::new());
         self.add_named(&resources.fonts, &mut fonts);
@@ -84,7 +102,8 @@ impl<'a> Fonts<'a> {
                 forms.push(own.get::<Dict<'a>>(XOBJECT).unwrap_or_default());
             }
         }
-        self.of_page = fonts;
+        self.of_page = Choice::of(fonts);
+        (self.others, self.of_others) = (all, None);
     }
 
     /// Add the fonts that resources have under a name.
@@ -96,18 +115,16 @@ impl<'a> Fonts<'a> {
     /// The metrics of the one font that all `glyphs` are from. When several fonts fit, text
     /// is as tall as in the tallest of them, so that no box cuts any of it off.
     pub(super) fn metrics(&mut self, glyphs: &[PositionedGlyph<'a>]) -> Metrics<'a> {
-        if let Some(found) = fitting(&self.of_page, glyphs) {
+        if let Some(found) = self.of_page.fitting(glyphs) {
             return found;
         }
-        if self.of_file.is_none() {
-            let mut found = Vec::new();
-            for object in self.pdf.objects() {
-                self.find(object, &mut found, 0);
-            }
-            self.of_file = Some(found);
+        if self.of_others.is_none() {
+            let others = self.others.iter().filter_map(|dict| self.known(dict));
+            self.of_others = Some(Choice::of(others.collect()));
         }
-        let of_file = self.of_file.as_deref().unwrap_or_default();
-        fitting(of_file, glyphs).unwrap_or_else(|| {
+        let of_others = self.of_others.as_mut();
+        let found = of_others.and_then(|others| others.fitting(glyphs));
+        found.unwrap_or_else(|| {
             let standard = StandardFont::Helvetica;
             let font = self
                 .cache
@@ -127,32 +144,6 @@ impl<'a> Fonts<'a> {
         })
     }
 
-    /// Add the fonts in `object`. What it refers to is an object of its own.
-    fn find(&self, object: Object<'a>, found: &mut Vec<Known<'a>>, depth: usize) {
-        /// Resources are less deep than this in any object.
-        const DEEPEST: usize = 16;
-        if depth > DEEPEST {
-            return;
-        }
-        let within: Vec<_> = match object {
-            Object::Dict(dict) => {
-                if is_font(&dict) {
-                    found.extend(self.known(&dict));
-                    return;
-                }
-                dict.entries().map(|(_, value)| value).collect()
-            }
-            Object::Stream(stream) => stream.dict().entries().map(|(_, value)| value).collect(),
-            Object::Array(array) => array.raw_iter().collect(),
-            _ => return,
-        };
-        for value in within {
-            if let MaybeRef::NotRef(value) = value {
-                self.find(value, found, depth + 1);
-            }
-        }
-    }
-
     fn known(&self, dict: &Dict<'a>) -> Option<Known<'a>> {
         let settings = &self.settings;
         let font = &self.cache;
@@ -170,15 +161,6 @@ impl<'a> Fonts<'a> {
     }
 }
 
-fn is_font(dict: &Dict<'_>) -> bool {
-    let is_named = |key: &[u8], name: &[u8]| {
-        let found = dict.get::<Name<'_>>(key);
-        found.is_some_and(|found| &*found == name)
-    };
-    // The part of a composite font is read with that font.
-    is_named(b"Type", b"Font") && !dict.contains_key(b"CIDSystemInfo")
-}
-
 fn program(font: &Font<'_>) -> Option<u128> {
     match font.glyph(GlyphId::NOTDEF, CharCode { value: 0, len: 1 }) {
         FontGlyph::Outline(glyph) => Some(glyph.identifier().font_key()),
@@ -190,14 +172,7 @@ impl Known<'_> {
     /// The code of `glyph`, if the font has the same glyph for it.
     fn code(&self, glyph: &Glyph<'_>) -> Option<CharCode> {
         let value = glyph.char_code();
-        let (program, id, advance) = match glyph {
-            Glyph::Outline(glyph) => (
-                Some(glyph.identifier().font_key()),
-                Some(glyph.glyph_id()),
-                glyph.advance_width(),
-            ),
-            Glyph::Type3(glyph) => (None, None, glyph.advance_width()),
-        };
+        let (program, id, advance) = parts(glyph);
         // A simple font has codes of one byte only, and fails for others.
         if program != self.program || !self.is_composite && value > u32::from(u8::MAX) {
             return None;
@@ -206,26 +181,77 @@ impl Known<'_> {
         let mut codes = lengths.map(|len| CharCode { value, len });
         codes.find(|code| {
             let own = self.font.code_advance(*code).x;
-            let same = (own - f64::from(advance.unwrap_or(0.0))).abs() < 1e-3;
+            let same = (own - f64::from(advance)).abs() < 1e-3;
             same && id.is_none_or(|id| self.font.map_code(*code) == id)
         })
     }
 }
 
-fn fitting<'a>(fonts: &[Known<'a>], glyphs: &[PositionedGlyph<'a>]) -> Option<Metrics<'a>> {
-    let fits = |font: &&Known<'a>| glyphs.iter().all(|glyph| font.code(glyph).is_some());
-    let mut fitting = fonts.iter().filter(fits);
-    let first = fitting.next()?;
-    let (mut ascent, mut descent) = (first.ascent, first.descent);
-    for other in fitting {
-        ascent = ascent.max(other.ascent);
-        descent = descent.min(other.descent);
+impl<'a> Choice<'a> {
+    fn of(fonts: Vec<Known<'a>>) -> Self {
+        let mut by_program: HashMap<_, Vec<_>> = HashMap::new();
+        for (at, font) in fonts.iter().enumerate() {
+            by_program.entry(font.program).or_default().push(at);
+        }
+        Self {
+            fonts,
+            by_program,
+            with_glyph: HashMap::new(),
+        }
     }
-    Some(Metrics {
-        font: Some(first.clone()),
-        ascent,
-        descent,
-    })
+
+    /// The fonts that have `glyph` for its code.
+    fn with(&mut self, glyph: &Glyph<'a>) -> Rc<[usize]> {
+        let (program, id, advance) = parts(glyph);
+        let wanted = (program, id, glyph.char_code(), advance.to_bits());
+        let (fonts, by_program) = (&self.fonts, &self.by_program);
+        let found = self.with_glyph.entry(wanted).or_insert_with(|| {
+            let same = by_program.get(&program).into_iter().flatten().copied();
+            same.filter(|at| fonts[*at].code(glyph).is_some()).collect()
+        });
+        Rc::clone(found)
+    }
+
+    fn fitting(&mut self, glyphs: &[PositionedGlyph<'a>]) -> Option<Metrics<'a>> {
+        let mut glyphs = glyphs.iter();
+        let fitting = match glyphs.next() {
+            Some(first) => self.with(first),
+            None => (0..self.fonts.len()).collect(),
+        };
+        let mut fitting = fitting.to_vec();
+        for glyph in glyphs {
+            if fitting.is_empty() {
+                break;
+            }
+            let with = self.with(glyph);
+            // Both go up.
+            fitting.retain(|at| with.binary_search(at).is_ok());
+        }
+        let mut fitting = fitting.into_iter().map(|at| &self.fonts[at]);
+        let first = fitting.next()?;
+        let (mut ascent, mut descent) = (first.ascent, first.descent);
+        for other in fitting {
+            ascent = ascent.max(other.ascent);
+            descent = descent.min(other.descent);
+        }
+        Some(Metrics {
+            font: Some(first.clone()),
+            ascent,
+            descent,
+        })
+    }
+}
+
+/// What `glyph` is drawn from, its number there, and how far the text moves on.
+fn parts(glyph: &Glyph<'_>) -> (Option<u128>, Option<GlyphId>, f32) {
+    match glyph {
+        Glyph::Outline(glyph) => (
+            Some(glyph.identifier().font_key()),
+            Some(glyph.glyph_id()),
+            glyph.advance_width().unwrap_or(0.0),
+        ),
+        Glyph::Type3(glyph) => (None, None, glyph.advance_width().unwrap_or(0.0)),
+    }
 }
 
 impl Metrics<'_> {

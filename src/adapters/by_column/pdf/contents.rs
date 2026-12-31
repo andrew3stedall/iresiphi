@@ -1,15 +1,12 @@
 //! Find what each page takes over from the lists of pages around it, and check that a document has
-//! all its pages, and that the content of each can be decoded to its end. The library leaves out
-//! a page that it cannot find, draws what comes before damage, and says nothing, so that text
+//! all its pages. The library leaves out a page that it cannot find and says nothing, so that text
 //! would be missing.
 use super::frame::Inherited;
 use super::invalid;
-use crate::model::Result;
-use flate2::{Decompress, FlushDecompress, Status};
-use hayro_syntax::object::dict::keys::{CONTENTS, KIDS, PAGES, TYPE};
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Stream};
-use hayro_syntax::page::Page;
-use hayro_syntax::{Filter, Pdf};
+use crate::model::{Error, Result};
+use hayro_syntax::Pdf;
+use hayro_syntax::object::dict::keys::{KIDS, PAGES, TYPE};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, ObjectIdentifier};
 use std::collections::HashSet;
 
 /// What each page takes over from those around it, in the order of the pages. Fails when the
@@ -21,86 +18,77 @@ pub(super) fn pages(pdf: &Pdf) -> Result<Vec<Inherited<'_>>> {
     // so their numbers have to be the same too.
     let named = |dict| (Dict::obj_id(dict), dict);
     if dicts.is_empty() || !dicts.iter().map(named).eq(read.map(named)) {
-        return Err(
-            invalid("the PDF is cut off or damaged, because pages of it are missing")
-                .with_remediation("Get the whole file again, or save the document again as a PDF."),
-        );
+        return Err(missing());
     }
     Ok(inherited)
 }
 
+pub(super) fn missing() -> Error {
+    invalid("the PDF is cut off or damaged, because pages of it are missing")
+        .with_remediation("Get the whole file again, or save the document again as a PDF.")
+}
+
 /// The pages that the document lists. None when one of them, or the list, cannot be read.
 fn listed(pdf: &Pdf) -> Option<Vec<(Dict<'_>, Inherited<'_>)>> {
-    let xref = pdf.xref();
-    let root = xref
-        .get::<Dict<'_>>(xref.root_id())?
-        .get::<Dict<'_>>(PAGES)?;
-    let mut seen: HashSet<_> = root.obj_id().into_iter().collect();
-    let mut nodes = vec![(
-        root.get::<Array<'_>>(KIDS)?.raw_iter(),
-        Inherited::NOTHING.within(&root),
-    )];
     let mut pages = Vec::new();
-    while let Some((left, inherited)) = nodes.last_mut() {
+    let read = walk(pdf, pdf.xref().root_id(), |kid| {
+        if let Kid::Page(page, inherited) = kid {
+            pages.push((page, inherited));
+        }
+        Ok(())
+    });
+    read.ok()?.map(|()| pages)
+}
+
+/// What a list of pages has.
+pub(super) enum Kid<'a> {
+    Page(Dict<'a>, Inherited<'a>),
+    /// Another list.
+    Pages,
+}
+
+/// Give `each` everything that is in the lists of pages of the catalog `root`, in order. None
+/// when something of it cannot be read.
+pub(super) fn walk<'a>(
+    pdf: &'a Pdf,
+    root: ObjectIdentifier,
+    mut each: impl FnMut(Kid<'a>) -> Result<()>,
+) -> Result<Option<()>> {
+    let xref = pdf.xref();
+    let start = || {
+        let root = xref.get::<Dict<'_>>(root)?.get::<Dict<'_>>(PAGES)?;
+        let kids = root.get::<Array<'_>>(KIDS)?;
+        Some((root, kids))
+    };
+    let Some((root, kids)) = start() else {
+        return Ok(None);
+    };
+    let mut seen: HashSet<_> = root.obj_id().into_iter().collect();
+    let mut lists = vec![(kids.raw_iter(), Inherited::NOTHING.within(&root))];
+    while let Some((left, inherited)) = lists.last_mut() {
         let Some(kid) = left.next() else {
-            nodes.pop();
+            lists.pop();
             continue;
         };
         let kid = match kid {
             // The library reads each once too, so a list that has itself ends.
             MaybeRef::Ref(id) if !seen.insert(id.into()) => continue,
-            MaybeRef::Ref(id) => xref.get::<Dict<'_>>(id.into())?,
-            MaybeRef::NotRef(object) => object.into_dict()?,
+            MaybeRef::Ref(id) => xref.get::<Dict<'_>>(id.into()),
+            MaybeRef::NotRef(object) => object.into_dict(),
+        };
+        let Some(kid) = kid else {
+            return Ok(None);
         };
         let inherited = inherited.within(&kid);
-        match kid.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES) {
-            true => nodes.push((kid.get::<Array<'_>>(KIDS)?.raw_iter(), inherited)),
-            false => pages.push((kid, inherited)),
+        if kid.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES) {
+            let Some(kids) = kid.get::<Array<'_>>(KIDS) else {
+                return Ok(None);
+            };
+            each(Kid::Pages)?;
+            lists.push((kids.raw_iter(), inherited));
+        } else {
+            each(Kid::Page(kid, inherited))?;
         }
     }
-    Some(pages)
-}
-
-/// Fail when a part of the content of `page` is no stream, or cannot be decoded.
-pub(super) fn check(page: &Page<'_>) -> Result<()> {
-    let whole = match page.raw().get::<Object<'_>>(CONTENTS) {
-        None => !page.raw().contains_key(CONTENTS),
-        Some(Object::Null(_)) => true,
-        Some(Object::Stream(stream)) => is_whole(&stream),
-        Some(Object::Array(parts)) => {
-            // A part that is no stream is left out by the first of these.
-            let streams = parts.iter::<Stream<'_>>().filter(is_whole).count();
-            streams == parts.raw_iter().count()
-        }
-        Some(_) => false,
-    };
-    whole
-        .then_some(())
-        .ok_or_else(|| invalid("the content of the page cannot be decoded"))
-}
-
-fn is_whole(stream: &Stream<'_>) -> bool {
-    let deflated = stream.filters().first() == Some(&Filter::FlateDecode);
-    (!deflated || inflates(&stream.raw_data())) && stream.decoded_data().is_ok()
-}
-
-/// Whether `data` is deflated and has its end. Neither a header nor a checksum is needed, as
-/// readers of PDF do without them.
-fn inflates(data: &[u8]) -> bool {
-    let has_header = matches!(data, [method, flags, ..]
-        if method & 0x0f == 8 && (u16::from(*method) << 8 | u16::from(*flags)) % 31 == 0);
-    let mut rest = if has_header { &data[2..] } else { data };
-    let mut inflate = Decompress::new(false);
-    let mut thrown_away = [0; 32 * 1024];
-    loop {
-        let (read, written) = (inflate.total_in(), inflate.total_out());
-        let status = inflate.decompress(rest, &mut thrown_away, FlushDecompress::None);
-        let read = (inflate.total_in() - read) as usize;
-        rest = &rest[read..];
-        match status {
-            Ok(Status::StreamEnd) => return true,
-            Ok(_) if read > 0 || inflate.total_out() > written => {}
-            _ => return false,
-        }
-    }
+    Ok(Some(()))
 }

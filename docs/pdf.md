@@ -52,7 +52,7 @@ When something is wrong with a file, the run fails, and the message names the fi
 - `limits.input_bytes`: a file once, for the first source of the recipe that reads it. `bytes_read` in the manifest still has its size for each source.
 - `limits.retained_bytes`, `limits.field_bytes` and the limits on rows: what each source keeps, by itself.
 
-While files are read, each thread also holds an open file and the words of one page, which count toward no limit.
+While files are read, each thread also holds an open file, a copy of it for a moment, and what it takes to draw one page. Only the [limits](#limits) for one file and one page bound that.
 
 A damaged file can say of an object that it is somewhere else than it is. Then all objects are looked for in the whole file, and the last copy of each counts, on every page. So the text can be that of a later or an older version of a page, and it is the same in every run.
 
@@ -115,9 +115,31 @@ Text that lies outside the [visible page](#places-on-a-page) is skipped too. Tex
 These fail with `UNSUPPORTED_OPERATION`, and the message names the page:
 
 - vertical text
-- an encrypted file, which has no page to name
+- an encrypted file, which has no page to name. That includes one that opens without a password but has restrictions. Save it again without them
 
-A file that is no PDF, that lacks pages it should have, or that has a page whose content is cut off or damaged, fails with `INVALID_PDF`. So does a page without a `MediaBox`, with a box that is not four numbers, with a rotation that is not a multiple of 90 degrees, with a user unit that is not a number above 0, without any visible area, or with a side of more than 21,474,836 points. Damage inside a form that a page draws is not noticed yet: the text after it is missing.
+A file that is no PDF, that lacks pages it should have, or that has a page whose content is cut off or damaged, fails with `INVALID_PDF`. So does a page without a `MediaBox`, with a box that is not four numbers, with a rotation that is not a multiple of 90 degrees, with a user unit that is not a number above 0, without any visible area, or with a side of more than 21,474,836 points. A form that a page or a visible annotation draws must be whole too: one that is cut off, that has no box, that draws itself, or that is inside of more than 31 others fails with `INVALID_PDF`.
+
+Some damage is not noticed. A font that cannot be read gives `�` or the letters of another font, and content with an operator of more than 33 values ends there.
+
+## Limits
+
+A small PDF can unpack to any size, and one that is made to do harm does. These limits in the policy are checked before the memory is taken, and a file that goes over one fails with `RESOURCE_LIMIT`:
+
+| Limit | Default | What it bounds |
+| --- | --- | --- |
+| `pdf_pages` | 100,000 | The pages of one file |
+| `pdf_stream_bytes` | 256 MiB | What the tables of one file unpack to, with 64 bytes for each object they list and 32 for each that is packed with others. And by itself, for each page: its content, each form each time that it is drawn, with 1 KiB more, the fonts and other data that it can use, and what is kept while it is drawn, such as the points of a long path |
+| `pdf_tokens` | 250,000 | The bytes of text that one page shows, as its content has them. Many fonts take two for each letter. Text that also cuts out a shape counts 16 times |
+
+Images are not unpacked, so a large scan counts only toward `file_bytes`. Pages are read on several threads, and each has its own page, so the memory of a run can be several times `pdf_stream_bytes`. A run stops soon after it is cancelled: before the next file, page or packed object.
+
+The limits do not cover everything:
+
+- A file with very many streams that have no end takes time that grows with the square of its size. `file_bytes` bounds it, and the run can be cancelled.
+- Text that cuts out a shape counts the same whatever its font is. A font with extremely complex letters takes more.
+- One part of a page is always drawn to its end before a cancelled run stops.
+
+For files that you do not trust, run Iresiphi in a process that the system limits, as the [preview guide](preview.md#resource-profile) says.
 
 ## Evidence
 

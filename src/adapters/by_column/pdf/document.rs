@@ -1,18 +1,18 @@
 //! An open PDF, whose pages can be read in any order and on any thread: the words on each, which
 //! are the same for every source that reads the file.
 use super::super::super::check_cancel;
+use super::containers::{self, encrypted, has_room_for, not_a_pdf};
 use super::fonts::Fonts;
 use super::frame::Frame;
+use super::unpacked::Room;
+use super::weigh::{self, Sizes};
 use super::words::{self, Word};
-use super::{contents, glyphs, invalid, unsupported};
+use super::{contents, glyphs};
 use crate::model::*;
 use bytes::Bytes;
 use hayro_syntax::{LoadPdfError, Pdf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-
-/// How many objects are looked at before asking again whether the run was cancelled.
-const OBJECTS: usize = 1024;
 
 /// How many files were opened and how many pages were read, for a test that counts them.
 #[cfg(test)]
@@ -20,6 +20,12 @@ pub(in super::super) mod counted {
     use std::sync::atomic::AtomicUsize;
     pub(in super::super::super) static FILES: AtomicUsize = AtomicUsize::new(0);
     pub(in super::super::super) static PAGES: AtomicUsize = AtomicUsize::new(0);
+}
+
+/// What one thread keeps of a document from page to page.
+pub(super) struct Kept<'a> {
+    fonts: Fonts<'a>,
+    sizes: Sizes,
 }
 
 pub(super) struct Document {
@@ -31,17 +37,17 @@ pub(super) struct Document {
 
 impl Document {
     /// Open the PDF `bytes`, and check that all of it can be found.
-    pub(super) fn open(bytes: Bytes, cancel: &AtomicBool) -> Result<Self> {
+    pub(super) fn open(bytes: Bytes, limits: &Limits, cancel: &AtomicBool) -> Result<Self> {
         #[cfg(test)]
         counted::FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        containers::check(&bytes, limits, cancel)?;
         let pdf = Pdf::new(Arc::new(bytes)).map_err(unopened)?;
+        has_room_for(pdf.pages().len(), limits.pdf_pages())?;
         // The library repairs its table of objects when it first finds one that is not in its
         // place, and others can be found elsewhere from then on. So this happens before threads
         // read pages, or the text of a page would depend on which of them was first.
-        for (nth, _) in pdf.objects().into_iter().enumerate() {
-            if nth % OBJECTS == 0 {
-                check_cancel(cancel)?;
-            }
+        for _ in pdf.objects() {
+            check_cancel(cancel)?;
         }
         let inherited = contents::pages(&pdf)?;
         let pages = pdf.pages().iter().zip(&inherited);
@@ -54,24 +60,34 @@ impl Document {
         self.frames.len()
     }
 
-    /// The fonts of the file, for one thread.
-    pub(super) fn fonts(&self) -> Fonts<'_> {
-        Fonts::new(&self.pdf)
+    /// What a thread keeps while it reads pages.
+    pub(super) fn kept(&self) -> Kept<'_> {
+        Kept {
+            fonts: Fonts::new(),
+            sizes: Sizes::default(),
+        }
     }
 
     /// The words of the page at a position, in the order in which they are read.
     pub(super) fn words<'p>(
         &'p self,
         page: usize,
-        fonts: &mut Fonts<'p>,
+        kept: &mut Kept<'p>,
+        limits: &Limits,
+        cancel: &AtomicBool,
     ) -> Result<(Frame, Vec<Word>)> {
         let mut read = || {
             let frame = self.frames[page].clone()?;
             let page = &self.pdf.pages()[page];
             #[cfg(test)]
             counted::PAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            contents::check(page)?;
-            let glyphs = glyphs::of_page(page, &frame, fonts)?;
+            let room = Room {
+                most: limits.pdf_stream_bytes(),
+                cancel,
+            };
+            let weighed = weigh::page(page, room, limits.pdf_tokens(), &mut kept.sizes)?;
+            kept.fonts.start_page(page, weighed.fonts);
+            let glyphs = glyphs::of_page(page, &weighed.content, &frame, &mut kept.fonts, cancel)?;
             Ok((frame, words::in_order(glyphs)?))
         };
         read().map_err(|error| on_page(error, page + 1))
@@ -85,8 +101,7 @@ fn on_page(mut error: Error, page: usize) -> Error {
 
 fn unopened(error: LoadPdfError) -> Error {
     match error {
-        LoadPdfError::Decryption(_) => unsupported("the PDF is encrypted")
-            .with_remediation("Save the document without a password or restrictions."),
-        LoadPdfError::Invalid => invalid("the file is not a PDF that can be read"),
+        LoadPdfError::Decryption(_) => encrypted(),
+        LoadPdfError::Invalid => not_a_pdf(),
     }
 }
