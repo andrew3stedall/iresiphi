@@ -12,10 +12,6 @@ use hayro_syntax::object::{Array, Dict, Object};
 /// and pages that look the same can reach a place by different calculations, so without this
 /// the last digit that a record has, and which text comes first, could differ between them.
 const TICKS: f64 = 10_000.0;
-/// Ticks in a hundredth of a point, which is what an edge in points counts.
-const TICKS_OF_HUNDREDTH: i64 = 100;
-/// What an edge counts as a part of the page: one side is a million.
-const PARTS: i64 = 1_000_000;
 
 /// `value` at the nearest place that is kept.
 pub(super) fn snap(value: f64) -> f64 {
@@ -166,18 +162,15 @@ impl Frame {
         let shown = media.intersect(crop);
         let (left, bottom, right, top) = (shown.x0, shown.y0, shown.x1, shown.y1);
         let (width, height) = (shown.width() * unit, shown.height() * unit);
-        let [a, b, c, d, e, f] = match rotation {
-            Rotation::None => [1.0, 0.0, 0.0, -1.0, -left, top],
-            Rotation::Quarter => [0.0, 1.0, 1.0, 0.0, -bottom, -left],
-            Rotation::Half => [-1.0, 0.0, 0.0, 1.0, right, -bottom],
-            Rotation::ThreeQuarters => [0.0, -1.0, -1.0, 0.0, top, right],
-        };
-        let sides = match rotation {
-            Rotation::None | Rotation::Half => [width, height],
-            Rotation::Quarter | Rotation::ThreeQuarters => [height, width],
+        let (upright, on_its_side) = ([width, height], [height, width]);
+        let (coefficients, sides) = match rotation {
+            Rotation::None => ([1.0, 0.0, 0.0, -1.0, -left, top], upright),
+            Rotation::Quarter => ([0.0, 1.0, 1.0, 0.0, -bottom, -left], on_its_side),
+            Rotation::Half => ([-1.0, 0.0, 0.0, 1.0, right, -bottom], upright),
+            Rotation::ThreeQuarters => ([0.0, -1.0, -1.0, 0.0, top, right], on_its_side),
         };
         // So that every edge fits what a record has for it.
-        let largest = f64::from(i32::MAX) / 100.0;
+        let largest = f64::from(i32::MAX / PageUnits::Points.in_one());
         if sides
             .iter()
             .any(|side| !(side * TICKS).is_finite() || *side > largest)
@@ -189,7 +182,7 @@ impl Frame {
             return Err(invalid("the page has no visible area"));
         }
         Ok(Self {
-            to_page: Affine::new([a, b, c, d, e, f].map(|each| each * unit)),
+            to_page: Affine::new(coefficients.map(|each| each * unit)),
             sides,
         })
     }
@@ -206,10 +199,11 @@ impl Frame {
         let [width, height] = self.sides;
         let edge = |value: f64, side: i64| {
             let tick = ((value * TICKS).round() as i64).clamp(0, side);
-            let counted = match units {
-                PageUnits::Points => (tick + TICKS_OF_HUNDREDTH / 2) / TICKS_OF_HUNDREDTH,
-                PageUnits::Normalized => (2 * tick * PARTS + side) / (2 * side),
+            let one = match units {
+                PageUnits::Points => TICKS as i64,
+                PageUnits::Normalized => side,
             };
+            let counted = (2 * tick * i64::from(units.in_one()) + one) / (2 * one);
             // The largest side was chosen so that this fits.
             counted as i32
         };

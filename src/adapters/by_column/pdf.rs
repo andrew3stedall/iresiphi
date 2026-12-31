@@ -125,7 +125,7 @@ fn add(
             &word.text
         }
         WordColumn::Edge(edge) => {
-            said = region.units.text(region.edges[edge]);
+            said = region.edge_text(edge);
             &said
         }
         // Nothing was recognized, so there is nothing to be sure of.

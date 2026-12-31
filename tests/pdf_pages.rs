@@ -3,6 +3,7 @@
 #![cfg(feature = "pdf")]
 #[path = "support/pdf.rs"]
 mod support;
+use iresiphi::draw;
 use iresiphi::model::*;
 use iresiphi::validation::explain_bound;
 use serde_json::{Value as Json, json};
@@ -180,6 +181,17 @@ fn pages_that_look_the_same_give_the_same() {
             }
         }
     }
+}
+
+#[test]
+fn a_mark_without_a_width_is_read_with_its_letter() {
+    // `A` is half as wide as the font is high, and `B` has no width, as an accent of its own.
+    let font = "/F1<</Type/Font/Subtype/TrueType/BaseFont/Calibri/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[500 0]/FontDescriptor<</Type/FontDescriptor/FontName/Calibri/Flags 32/Ascent 750/Descent -250>>>>";
+    let content = "BT /F1 10 Tf 72 692 Td (ABA) Tj ET";
+    let rows = Case::new(&pages(font, &[("", content)], &[])).read();
+    let rows = rows.unwrap();
+    assert_eq!(texts(&rows), ["ABA"]);
+    assert_eq!(bbox(&rows[0]), ["72.00", "92.50", "82.00", "102.50"]);
 }
 
 /// A document whose list of pages is `nodes`, which start with object 2. The page content
@@ -373,6 +385,12 @@ fn a_run_says_in_which_units_places_are() {
                 .contains(&format!("\"units\":\"{units}\"")),
             "{explained}"
         );
+        let drawing = draw(&case.recipe, Some(&case.bindings), None).unwrap();
+        let says = match units {
+            "points" => "In points from the top left of the page",
+            _ => "From 0 to 1 across and down the page",
+        };
+        assert!(drawing.contains(says));
         // The places of the evidence are those of the columns.
         let row = &case.read().unwrap()[0];
         let place = &report.evidence[0]["field_locations"]["x0"][0];

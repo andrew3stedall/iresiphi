@@ -93,12 +93,17 @@ names! {
 }
 
 impl PageUnits {
-    /// An edge that counts so many of these, with all its decimal places.
-    pub(crate) fn text(self, count: i32) -> String {
+    /// How many decimal places an edge has.
+    const fn places(self) -> u32 {
         match self {
-            Self::Points => format!("{}.{:02}", count / 100, count % 100),
-            Self::Normalized => format!("{}.{:06}", count / 1_000_000, count % 1_000_000),
+            Self::Points => 2,
+            Self::Normalized => 6,
         }
+    }
+
+    /// How many of what an edge counts make a whole point, or a whole side of the page.
+    pub(crate) const fn in_one(self) -> i32 {
+        10_i32.pow(self.places())
     }
 }
 
@@ -117,10 +122,17 @@ impl Region {
     pub(crate) fn describe(&self) -> FieldLocation {
         FieldLocation {
             page: self.page,
-            bbox: self.edges.map(|edge| self.units.text(edge)),
+            bbox: [0, 1, 2, 3].map(|edge| self.edge_text(edge)),
             origin: TextOrigin::Native,
             confidence: None,
         }
+    }
+
+    /// An edge as a number with all its decimal places.
+    pub(crate) fn edge_text(&self, edge: usize) -> String {
+        let (count, one) = (self.edges[edge], self.units.in_one());
+        let places = self.units.places() as usize;
+        format!("{}.{:0places$}", count / one, count % one)
     }
 }
 

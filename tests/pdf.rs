@@ -488,7 +488,8 @@ fn places_count_toward_the_memory_a_run_may_keep() {
 
 #[test]
 fn a_bundle_keeps_the_places_in_every_format() {
-    let case = joined(Evidence::Full);
+    // The other sources have theirs in points.
+    let case = joined(Evidence::Full).setting("units", json!("normalized"));
     let report = case.run();
     let never = AtomicBool::new(false);
     let mut contents = Vec::new();
@@ -510,6 +511,8 @@ fn a_bundle_keeps_the_places_in_every_format() {
         contents.push(read_bundle(&to).unwrap());
     }
     assert!(contents.iter().all(|content| *content == contents[0]));
+    let place = &report.evidence[0]["field_locations"]["item"][0]["bbox"][0];
+    assert_eq!(place, "0.117647");
     let kept = [
         &report.evidence,
         &report.candidate_evidence,

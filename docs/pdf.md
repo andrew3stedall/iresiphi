@@ -62,6 +62,8 @@ The visible page is the part that the `MediaBox` and the `CropBox` have in commo
 
 A letter whose box is at least partly on the visible page is read, and one that is outside or only touches the edge is not. So a word that the edge cuts is read without its other letters: `12.50` can become `12.5`. No box goes beyond the page.
 
+The text of an annotation, such as a stamp or a form field, is placed as part of the page. **On a rotated page, an annotation that is marked to stay upright gets the wrong place**, as if it were rotated too.
+
 ## How words are put together
 
 - A word ends at a space, and where the gap to the next letter is more than a tenth of the font size. Letters that are moved closer together stay in one word.
@@ -84,7 +86,7 @@ These fail with `UNSUPPORTED_OPERATION`, and the message names the page:
 - vertical text
 - an encrypted file, which has no page to name
 
-A file that is no PDF, that lacks pages it should have, or that has a page whose content is cut off or damaged, fails with `INVALID_PDF`. So does a page without a `MediaBox`, with a box that is not four numbers, with a rotation that is not a multiple of 90 degrees, or without any visible area. Damage inside a form that a page draws is not noticed yet: the text after it is missing.
+A file that is no PDF, that lacks pages it should have, or that has a page whose content is cut off or damaged, fails with `INVALID_PDF`. So does a page without a `MediaBox`, with a box that is not four numbers, with a rotation that is not a multiple of 90 degrees, with a user unit that is not a number above 0, without any visible area, or with a side of more than 21,474,836 points. Damage inside a form that a page draws is not noticed yet: the text after it is missing.
 
 ## Evidence
 

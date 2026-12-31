@@ -1,6 +1,7 @@
-//! Check that a document has all its pages, and that the content of each can be decoded to its
-//! end. The library leaves out a page that it cannot find, draws what comes before damage, and
-//! says nothing, so that text would be missing.
+//! Find what each page takes over from the lists of pages around it, and check that a document has
+//! all its pages, and that the content of each can be decoded to its end. The library leaves out
+//! a page that it cannot find, draws what comes before damage, and says nothing, so that text
+//! would be missing.
 use super::frame::Inherited;
 use super::invalid;
 use crate::model::Result;
@@ -16,8 +17,10 @@ use std::collections::HashSet;
 pub(super) fn pages(pdf: &Pdf) -> Result<Vec<Inherited<'_>>> {
     let (dicts, inherited): (Vec<_>, Vec<_>) = listed(pdf).unwrap_or_default().into_iter().unzip();
     let read = pdf.pages().iter().map(|page| page.raw());
-    // The same pages in the same order, so that none gets the entries of another.
-    if dicts.is_empty() || !dicts.iter().eq(read) {
+    // The same pages in the same order. Two can say the same and differ in what is around them,
+    // so their numbers have to be the same too.
+    let named = |dict| (Dict::obj_id(dict), dict);
+    if dicts.is_empty() || !dicts.iter().map(named).eq(read.map(named)) {
         return Err(
             invalid("the PDF is cut off or damaged, because pages of it are missing")
                 .with_remediation("Get the whole file again, or save the document again as a PDF."),

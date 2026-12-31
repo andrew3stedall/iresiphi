@@ -100,7 +100,7 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
 - For a database, SQLite says where a table starts and which columns it has, and `pages.rs`
   finds the records in the pages of the file.
 - For a PDF, `pdf.rs` goes from page to page, and `pdf/contents.rs` checks that each can be read in
-  full. `pdf/frame.rs` says where a page shows its content and turns places into the edges of a
+  full and finds what it takes over from those around it. `pdf/frame.rs` says where a page shows its content and turns places into the edges of a
   record, `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how tall their text
   is, and `pdf/words.rs` puts them together into words, lines and blocks. All are compiled only with
   the `pdf` feature.
