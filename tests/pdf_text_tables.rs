@@ -611,6 +611,13 @@ fn lines_can_divide_only_the_rows_or_the_columns() {
         .setting("horizontal_strategy", json!("text"))
         .setting("wrapped_columns", json!(["Description"]));
     assert_eq!(case.rows(), rows);
+    // A box around one text is no table.
+    let boxed = upright(45.0, 185.0, 205.0) + &upright(200.0, 185.0, 205.0) + &at(50, 200, "Paid");
+    let bytes = page(&(content.clone() + &uprights + &boxed));
+    let case = Tables::new(&bytes, &NAMES)
+        .setting("horizontal_strategy", json!("text"))
+        .setting("wrapped_columns", json!(["Description"]));
+    assert_eq!(case.rows(), rows);
     // Places for the columns, and lines between the rows.
     let guided = |downs: &[f64]| {
         Tables::new(&page(&(content.clone() + &levels(downs))), &NAMES)
