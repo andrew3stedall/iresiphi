@@ -89,7 +89,7 @@ pub(super) fn grids(
 
 /// `rules` with those close beside each other at one place, and those that go on with each other
 /// as one. What is too short after that is left out.
-fn joined(mut rules: Vec<Rule>, exact: Exactness) -> Vec<Rule> {
+pub(super) fn joined(mut rules: Vec<Rule>, exact: Exactness) -> Vec<Rule> {
     rules.sort_unstable();
     // All that are near the first of them, so that many lines beside each other are not one.
     let near = |rule: &Rule, first: &Rule| {
@@ -216,7 +216,7 @@ fn root(roots: &mut [usize], mut at: usize) -> usize {
 /// Close the sides that a table leaves open, as many invoices do: where two or more lines go
 /// beyond the outermost one across them, and end at the same place. One line is enough where there
 /// is text beside it, which would be left out otherwise.
-fn close_sides(rules: &mut Vec<Rule>, words: &[(i64, i64)], exact: Exactness) {
+pub(super) fn close_sides(rules: &mut Vec<Rule>, words: &[(i64, i64)], exact: Exactness) {
     let beyond = exact.min_length.max(exact.snap);
     let extent = |is_level: bool| {
         let own = || rules.iter().filter(|rule| rule.is_level == is_level);
@@ -282,7 +282,11 @@ const UNKNOWN: u32 = u32::MAX;
 
 impl Grid {
     /// The grid of connected `rules`. None for one without two cells, which is a frame.
-    fn of(rules: &[Rule], exact: Exactness, work: &mut Work<'_>) -> Result<Option<Self>> {
+    pub(super) fn of(
+        rules: &[Rule],
+        exact: Exactness,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Self>> {
         let places = |is_level: bool| -> Vec<i64> {
             let own = rules.iter().filter(|rule| rule.is_level == is_level);
             own.map(|rule| rule.place)

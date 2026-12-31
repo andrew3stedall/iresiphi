@@ -151,6 +151,10 @@ pub struct TablesRead {
     pub read: usize,
     /// Those that do not have the columns that are read, and are not as wide as those that do.
     pub passed_over: usize,
+    /// The lines of text below tables without lines between their rows, which are not read. Not
+    /// given for other tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines_below: Option<usize>,
 }
 
 impl TablesRead {
@@ -158,6 +162,9 @@ impl TablesRead {
         Self {
             read: self.read + other.read,
             passed_over: self.passed_over + other.passed_over,
+            lines_below: self
+                .lines_below
+                .map(|own| own + other.lines_below.unwrap_or(0)),
         }
     }
 }

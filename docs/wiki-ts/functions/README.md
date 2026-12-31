@@ -322,20 +322,24 @@ type PdfText = {
   fieldBboxes?: boolean;
   units?: 'points' | 'normalized';
 };
+type TableStrategy = 'lines' | 'lines_strict' | 'text' | 'explicit';
 type PdfTableOptions = PdfText & {
   mode: 'table';
   headerRow?: number;
   headerRows?: number;
   columns?: readonly (string | null)[];
   repeatedColumns?: readonly string[];
+  wrappedColumns?: readonly string[];
   leaveOut?: LeaveOut;
   pages?: readonly (number | string)[];
   tableIndex?: number;
   crop?: Box;
   withinBbox?: Box;
   outsideBbox?: Box;
-  verticalStrategy?: 'lines' | 'lines_strict';
-  horizontalStrategy?: 'lines' | 'lines_strict';
+  verticalStrategy?: TableStrategy;
+  horizontalStrategy?: TableStrategy;
+  explicitVerticalLines?: readonly Length[];
+  explicitHorizontalLines?: readonly Length[];
   snapTolerance?: Length;
   joinTolerance?: Length;
   intersectionTolerance?: Length;
@@ -351,7 +355,7 @@ rsp.pdf(path: Files, options: PdfOptions): Binding
 #### Arguments
 
 - **`path`** *(required)*: Path to a PDF file, or a list of paths read as one source. The column `file` tells their records apart. See [Several files](../../pdf.md#several-files).
-- **`options.mode`** *(required)*: What each record is: `'words'`, `'lines'`, `'blocks'`, or `'table'` for the rows of [tables with drawn lines](../../pdf.md#tables). A line goes across all columns of text on the page.
+- **`options.mode`** *(required)*: What each record is: `'words'`, `'lines'`, `'blocks'`, or `'table'` for the rows of [tables](../../pdf.md#tables). A line goes across all columns of text on the page.
 - **`options.ocr`** *(required)*: `'never'`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`options.fieldBboxes`** *(optional, default `true`)*: Whether [evidence](../classes/run.md#evidence) has `field_locations`, which says where on the page each field comes from. `false` takes less memory.
 - **`options.units`** *(optional, default `'points'`)*: `'points'` gives places in points from the top left of the visible page, with 2 decimal places. `'normalized'` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
@@ -366,6 +370,9 @@ A scan that was made searchable holds its words as invisible text. That is left 
 const words = rsp.pdf('invoice.pdf', {mode: 'words', ocr: 'never'});
 const lines = rsp.pdf('orders.pdf', {
   mode: 'table', ocr: 'never', headerRows: 2, repeatedColumns: ['Order'], leaveOut: {Order: {starts_with: 'Subtotal'}},
+});
+const withoutLines = rsp.pdf('invoice.pdf', {
+  mode: 'table', ocr: 'never', verticalStrategy: 'text', horizontalStrategy: 'text', wrappedColumns: ['Description'],
 });
 ```
 
@@ -508,7 +515,7 @@ rsp.inspect(
 | `rows`, `left_out` | Record count (`bigint`) and count of rows skipped by `leaveOut`. |
 | `columns` | Array of `ColumnContents`: `name`, `reads_as` (ordered `Reading[]` with `{type, date_format?, number_format?, excel_dates?, decimal_quantization?}`), `nearly` (type matching >= 80% when only text reads all), `stored` (storage-class counts, omitted for CSV and PDF), `blank`, `distinct`, and optional `samples`. |
 | `key` | `{unique, repeated, blank, places}` when every column of `settings.key` exists on the table. |
-| `notes` | Warnings (`POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `SCHEMA_ONLY`), each with `{code, message, remediation, places?}`. |
+| `notes` | Warnings (`POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `TEXTS_TOUCH`, `TEXT_BESIDE_TABLE`, `ONE_TEXT_IN_ROW`, `HEADINGS_PROPOSED`, `TEXT_BELOW_TABLE`, `SCHEMA_ONLY`), each with `{code, message, remediation, places?}`. |
 
 #### Example
 

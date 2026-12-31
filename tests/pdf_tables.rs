@@ -681,7 +681,7 @@ fn pages_and_boxes_limit_what_is_read() {
 #[test]
 fn settings_are_checked_without_the_file() {
     let wrong = [
-        ("vertical_strategy", json!("text")),
+        ("vertical_strategy", json!("words")),
         ("snap_tolerance", json!(2.5)),
         ("join_tolerance", json!("-1")),
         ("join_tolerance", json!(101)),

@@ -5,6 +5,7 @@
 //! `bindings/node/test/pdf.test.js` read the same file and compare with the same results.
 //! `pdf_inspect.pdf` and `pdf_inspect.parity.json` are the same for what `inspect` says of a file.
 //! `pdf_tables.pdf` and `pdf_tables.parity.json` are the same for its tables, with merged cells.
+//! `pdf_text_tables.pdf` and `pdf_text_tables.parity.json` are the same for a table without lines.
 //! Make these files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
 #![cfg(feature = "pdf")]
 #[path = "support/pdf_tables.rs"]
@@ -350,6 +351,105 @@ fn rust_reads_the_tables_that_python_and_node_do() {
         actual["source"]["tables"],
         json!({"read": 2, "passed_over": 1})
     );
+    if bless {
+        let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&golden, written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}
+
+/// An invoice whose table has no lines: one order for two rows, one text over two lines, a line
+/// with the total and one below the table.
+fn spaced_content() -> String {
+    let texts = [
+        (50, 40, "Example Pty Ltd"),
+        (50, 100, "Order"),
+        (110, 100, "Description"),
+        (300, 100, "Qty"),
+        (360, 100, "Amount"),
+        (50, 120, "A1"),
+        (110, 120, "Hex bolt M8"),
+        (300, 120, "4"),
+        (360, 120, "1,250.50"),
+        (110, 132, "zinc plated"),
+        (110, 152, "Washer"),
+        (300, 152, "12"),
+        (360, 152, "3.00"),
+        (50, 172, "B2"),
+        (110, 172, "Wall anchor"),
+        (300, 172, "7"),
+        (360, 172, "10.00"),
+        (300, 192, "Total"),
+        (360, 192, "1,263.50"),
+        (50, 300, "Pay within 30 days"),
+    ];
+    texts.map(|(x, down, text)| at(x, down, text)).concat()
+}
+
+#[test]
+fn rust_reads_the_table_without_lines_that_python_and_node_do() {
+    let (pdf, golden) = (
+        fixture("pdf_text_tables.pdf"),
+        fixture("pdf_text_tables.parity.json"),
+    );
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    let document = pages(HELVETICA, &[("", &spaced_content())], &[]);
+    if bless {
+        std::fs::write(&pdf, &document).unwrap();
+    }
+    assert!(std::fs::read(&pdf).unwrap() == document, "the PDF changed");
+    let fields = [
+        ("Order", "string", false),
+        ("Description", "string", false),
+        ("Amount", "decimal", false),
+    ];
+    let case = || {
+        let mut case = drawn::Tables::new(b"", &[])
+            .typed(&fields)
+            .setting("units", json!("points"))
+            .setting("field_bboxes", json!(true))
+            .setting("vertical_strategy", json!("text"))
+            .setting("horizontal_strategy", json!("text"))
+            .setting("repeated_columns", json!(["Order"]))
+            .setting("leave_out", json!({"Description": ""}))
+            .setting("number_format", json!({"thousands": ","}));
+        case.binding.path = vec![pdf.clone()].try_into().unwrap();
+        case.policy.allowed_read_roots = vec![fixture("")];
+        case
+    };
+    let not_wrapped = failure(&case().run());
+    let case = case().setting("wrapped_columns", json!(["Description"]));
+    let report = case.run();
+    let manifest = &report.manifest["sources"]["rows"];
+    let actual = json!({
+        "canonical_json": case.recipe().canonical_json().unwrap(),
+        "settings": case.binding.settings,
+        "rows": report.tables["out"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "primary": placed(&report.evidence, "source"),
+        "source": {
+            "formats": manifest["formats"],
+            "tables": manifest["tables"],
+            "left_out": manifest["left_out"],
+        },
+        "contents": case.inspect(&[]),
+        "not_wrapped": not_wrapped,
+    });
+    // These do not come from the file with the results.
+    let texts = |row: &Json| ["f0", "f1", "f2"].map(|name| row[name]["value"].clone());
+    let rows: Vec<_> = actual["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(texts)
+        .collect();
+    let wanted = [
+        ["A1", "Hex bolt M8 zinc plated", "1250.50"],
+        ["A1", "Washer", "3.00"],
+        ["B2", "Wall anchor", "10.00"],
+    ];
+    assert_eq!(json!(rows), json!(wanted));
+    assert_eq!(actual["source"]["left_out"], 1);
     if bless {
         let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
         std::fs::write(&golden, written).unwrap();

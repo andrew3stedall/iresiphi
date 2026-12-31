@@ -2,6 +2,7 @@
 //! or tables that a binding makes of it. Everything is read and checked as a run does it, but in order.
 use super::super::super::leave_out::LeaveOut;
 use super::super::super::pdf_settings::{PdfColumn, PdfMode, PdfSettings};
+use super::super::super::table_settings::Naming;
 use super::document::{Document, Seen};
 use super::records::{number, records_of, region, value};
 use super::tables::{Kind, Table, in_table, of_page};
@@ -10,6 +11,7 @@ use crate::columns::PageUnits;
 use crate::model::{Error, Limits, Result};
 use bytes::Bytes;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 /// A page, and what is needed to make records of it.
@@ -119,11 +121,22 @@ impl Look<'_> {
             error
         };
         let units = self.settings.units;
-        let tables = of_page(&self.seen, settings, units, limits, cancel).map_err(on_page)?;
+        let wanted: BTreeSet<&str> = match settings.naming {
+            Naming::Header { .. } => settings.named_columns().collect(),
+            Naming::Columns(_) => BTreeSet::new(),
+        };
+        let found = of_page(&self.seen, settings, &wanted, units, limits, cancel);
+        let tables = found.map_err(on_page)?.tables;
         let is_read =
             |table: &Table| (settings.index).is_none_or(|index| table.number as usize == index);
-        for table in tables.into_iter().filter(is_read) {
+        for mut table in tables.into_iter().filter(is_read) {
             let number = table.number;
+            let is_repeated = |name: &Option<String>| {
+                name.as_ref()
+                    .is_some_and(|name| settings.repeated.contains(name))
+            };
+            let repeats: Vec<bool> = table.names.iter().map(is_repeated).collect();
+            table.fill(&repeats);
             each(TableSeen { look: self, table })
                 .map_err(|error| on_page(in_table(error, number, None)))?;
         }
@@ -190,6 +203,29 @@ impl TableSeen<'_> {
                     places: Vec::new(),
                 },
                 table.start.saturating_sub(1),
+            ));
+        }
+        if table.is_proposed {
+            notes.push((
+                Note {
+                    code: "HEADINGS_PROPOSED",
+                    message: "the names of the columns are proposed from the space between texts"
+                        .into(),
+                    remediation: "Compare them with the page. A recipe that reads some of them finds the table by them.".into(),
+                    places: Vec::new(),
+                },
+                0,
+            ));
+        }
+        if table.below > 0 {
+            notes.push((
+                Note {
+                    code: "TEXT_BELOW_TABLE",
+                    message: "lines of text below the table are not read".into(),
+                    remediation: "Compare the last row with the page. If the table goes on after a gap, say where its rows are with horizontal_strategy explicit.".into(),
+                    places: Vec::new(),
+                },
+                table.grid.rows() - 1,
             ));
         }
         if let Some((row, _)) = table.merges_rows(&repeats) {

@@ -146,11 +146,32 @@ test('the tables of a PDF are those that Rust and Python read', async t => {
   await assert.rejects(read(tables({snapTolerance: 2.5})), {code: 'NON_PORTABLE'});
   assert.throws(() => words({tableIndex: 2}), {code: 'INVALID_BINDING'});
   const every = {
-    headerRow: 1, columns: ['a', null], tableIndex: 1, withinBbox: [0, 0, 1, 1], outsideBbox: [0, 0, 1, 1],
+    headerRow: 1, columns: ['a', null], tableIndex: 1, wrappedColumns: ['a'], explicitVerticalLines: [1, '2.5'], explicitHorizontalLines: [3], withinBbox: [0, 0, 1, 1], outsideBbox: [0, 0, 1, 1],
     horizontalStrategy: 'lines', joinTolerance: 1, intersectionTolerance: 1, edgeMinLength: 1, dateFormat: 'a',
     timestampFormat: 'b', timezone: 'c'};
   const names = Object.keys(every).map(name => name.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`));
   assert.deepEqual(pick(tables(every).settings, names), Object.fromEntries(names.map((name, at) => [name, Object.values(every)[at]])));
+});
+
+test('a table without lines is what Rust and Python read', async t => {
+  const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_text_tables.parity.json'), 'utf8'));
+  const table = (options = {}) => rsp.pdf(path.join(fixtures, 'pdf_text_tables.pdf'), {
+    mode: 'table', ocr: 'never', verticalStrategy: 'text', horizontalStrategy: 'text', wrappedColumns: ['Description'],
+    repeatedColumns: ['Order'], leaveOut: {Description: ''}, numberFormat: {thousands: ','}, ...options});
+  assert.deepEqual(table().settings, golden.settings);
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  const read = binding => rsp.run(recipe, {rows: binding}, {policy: {evidence: 'full'}});
+  const result = await read(table());
+  t.after(() => result.close());
+  assert.deepEqual([...result.rows('out')], typed(golden.rows));
+  assert.deepEqual(placed(result.evidence(), 'source'), golden.primary);
+  assert.deepEqual(plain(pick(result.manifest.sources.rows, Object.keys(golden.source))), golden.source);
+  assert.deepEqual(plain(await rsp.inspect(table())), golden.contents);
+  await assert.rejects(read(table({wrappedColumns: undefined})), error => {
+    assert.deepEqual(pick(error.record, Object.keys(golden.not_wrapped)), golden.not_wrapped);
+    return true;
+  });
 });
 
 test('a limit can be set', async t => {

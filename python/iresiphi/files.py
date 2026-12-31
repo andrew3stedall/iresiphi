@@ -60,7 +60,7 @@ type Json = Path | bytes | bytearray | memoryview | Parsed
 type DateFormat = str | Mapping[str, str]
 type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
 type Length = int | str | Decimal
-type LineStrategy = Literal["lines", "lines_strict"]
+type TableStrategy = Literal["lines", "lines_strict", "text", "explicit"]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
 
@@ -260,12 +260,15 @@ def pdf(path: Files, *, mode: Literal["table"], ocr: Literal["never"],
         header_row: int | None = None, header_rows: int | None = None,
         columns: Sequence[str | None] | None = None,
         repeated_columns: str | Sequence[str] | None = None,
+        wrapped_columns: str | Sequence[str] | None = None,
         leave_out: LeaveOut | None = None,
         pages: Sequence[int | str] | None = None, table_index: int | None = None,
         crop: Sequence[Length] | None = None, within_bbox: Sequence[Length] | None = None,
         outside_bbox: Sequence[Length] | None = None,
-        vertical_strategy: LineStrategy | None = None,
-        horizontal_strategy: LineStrategy | None = None,
+        vertical_strategy: TableStrategy | None = None,
+        horizontal_strategy: TableStrategy | None = None,
+        explicit_vertical_lines: Sequence[Length] | None = None,
+        explicit_horizontal_lines: Sequence[Length] | None = None,
         snap_tolerance: Length | None = None, join_tolerance: Length | None = None,
         intersection_tolerance: Length | None = None, edge_min_length: Length | None = None,
         date_format: DateFormat | None = None, timestamp_format: DateFormat | None = None,
@@ -275,11 +278,14 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
         header_row: int | None = None, header_rows: int | None = None,
         columns: Sequence[str | None] | None = None,
         repeated_columns: str | Sequence[str] | None = None,
+        wrapped_columns: str | Sequence[str] | None = None,
         leave_out: LeaveOut | None = None,
         pages: Sequence[int | str] | None = None, table_index: int | None = None,
         crop: Sequence[Length] | None = None, within_bbox: Sequence[Length] | None = None,
         outside_bbox: Sequence[Length] | None = None,
         vertical_strategy: str | None = None, horizontal_strategy: str | None = None,
+        explicit_vertical_lines: Sequence[Length] | None = None,
+        explicit_horizontal_lines: Sequence[Length] | None = None,
         snap_tolerance: Length | None = None, join_tolerance: Length | None = None,
         intersection_tolerance: Length | None = None, edge_min_length: Length | None = None,
         date_format: DateFormat | None = None, timestamp_format: DateFormat | None = None,
@@ -297,10 +303,14 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
     places, or ``normalized``: parts of the visible page from 0 to 1, with 6.
 
     The other settings are only for ``mode="table"``, which reads tables whose cells are
-    divided by lines. The columns have the names in ``header_row``, or in ``header_rows`` rows
-    from there, joined as ``Price / Unit`` where one heading is over several. ``columns`` names
+    divided by lines. With ``"text"`` as ``vertical_strategy`` or ``horizontal_strategy``, the
+    space between texts divides the columns or rows, and with ``"explicit"`` the places in
+    ``explicit_vertical_lines`` or ``explicit_horizontal_lines``. The columns have the names in
+    ``header_row``, or in ``header_rows`` rows from there, joined as ``Price / Unit`` where one heading is over several. ``columns`` names
     them from the left instead, with ``None`` for one that is not read. A merged cell gives its
-    value to the first of its rows, and to all of them in ``repeated_columns``.
+    value to the first of its rows, and to all of them in ``repeated_columns``. Without lines, an
+    empty cell in these has the last value above it. Text in ``wrapped_columns`` can go on over
+    several lines of a row.
 
     ``pages`` holds numbers and ranges such as ``"2-5"`` or ``"3-"``. A tolerance, or an edge in
     ``crop=[left, top, right, bottom]``, is an ``int``, a ``Decimal`` or its text, and never a
@@ -308,17 +318,21 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
     def exact(length: Any) -> Any:
         return str(length) if isinstance(length, Decimal) else length
 
-    def edges(box: Sequence[Length] | None) -> list[Any] | None:
-        return None if box is None else [exact(edge) for edge in box]
+    def edges(places: Sequence[Length] | None) -> list[Any] | None:
+        return None if places is None else [exact(place) for place in places]
 
     return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes, units=units,
                  header_row=header_row, header_rows=header_rows,
                  columns=None if columns is None else list(columns),
-                 repeated_columns=_names(repeated_columns), leave_out=_leave_out(leave_out),
+                 repeated_columns=_names(repeated_columns),
+                 wrapped_columns=_names(wrapped_columns), leave_out=_leave_out(leave_out),
                  pages=None if pages is None else list(pages), table_index=table_index,
                  crop=edges(crop), within_bbox=edges(within_bbox),
                  outside_bbox=edges(outside_bbox), vertical_strategy=vertical_strategy,
-                 horizontal_strategy=horizontal_strategy, snap_tolerance=exact(snap_tolerance),
+                 horizontal_strategy=horizontal_strategy,
+                 explicit_vertical_lines=edges(explicit_vertical_lines),
+                 explicit_horizontal_lines=edges(explicit_horizontal_lines),
+                 snap_tolerance=exact(snap_tolerance),
                  join_tolerance=exact(join_tolerance),
                  intersection_tolerance=exact(intersection_tolerance),
                  edge_min_length=exact(edge_min_length), date_format=date_format,

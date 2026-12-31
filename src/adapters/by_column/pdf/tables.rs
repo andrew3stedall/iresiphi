@@ -3,10 +3,13 @@
 //! in the others only where the binding asks for it, so that no amount counts twice.
 use super::super::super::table_settings::{Naming, TableSettings, TableStrategy, Tolerance};
 use super::super::super::{budgets::limit, leave_out::NotRecords};
+use super::aligned::{Finder, Shape, boxes};
 use super::area::{Area, box_of, middle};
 use super::document::Seen;
 use super::frame::{Frame, from_ticks};
 use super::grid::{Exactness, Grid, Work, grids};
+use super::gutters::{OVERHANG, is_close};
+use super::headings::{Box4, Names, lines};
 use super::invalid;
 use super::words::Word;
 use crate::columns::{PageUnits, Region};
@@ -15,9 +18,6 @@ use hayro_interpret::kurbo::Rect;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
-/// How far a word may go over a line between two columns, as a part of its height. The slanted
-/// end of a letter can do so.
-const OVERHANG: i64 = 5;
 /// How many times a word may be looked at for tables that are inside each other, for each unit of
 /// the limit on the work of a page.
 const LOOKS: usize = 16;
@@ -33,6 +33,20 @@ pub(super) struct Table {
     lost: BTreeSet<usize>,
     /// The row, and the first and last column, of each word that goes over a line between them.
     crossing: Vec<(usize, usize, usize)>,
+    /// The same for texts of two columns that are so close that they can be one.
+    touching: Vec<(usize, usize, usize)>,
+    /// The rows with a word beside the table, where no line says that it is not of it.
+    beside: BTreeSet<usize>,
+    /// The rows with text in one column only, which can go on with another row.
+    alone: BTreeSet<usize>,
+    /// Where the value of each column that repeats comes from, row by row.
+    above: Vec<Option<Vec<Option<usize>>>>,
+    /// Whether lines of text or given places divide its cells, so that a merged one looks empty.
+    is_drawn: bool,
+    /// How many lines of text below it are not read.
+    pub(super) below: usize,
+    /// Whether the names of its columns are only proposed.
+    pub(super) is_proposed: bool,
     /// The first row that is a record.
     pub(super) start: usize,
     /// The name of each column, if it has one.
@@ -58,6 +72,9 @@ pub(super) enum Fault {
     Across,
     Lost,
     Crossing,
+    Touching,
+    Beside,
+    Alone,
 }
 
 impl Fault {
@@ -66,6 +83,9 @@ impl Fault {
             Self::Across => "ROW_ACROSS_TABLE",
             Self::Lost => "WORDS_NOT_IN_CELLS",
             Self::Crossing => "TEXT_ACROSS_LINE",
+            Self::Touching => "TEXTS_TOUCH",
+            Self::Beside => "TEXT_BESIDE_TABLE",
+            Self::Alone => "ONE_TEXT_IN_ROW",
         }
     }
 
@@ -75,6 +95,13 @@ impl Fault {
             Self::Lost => "text is in no cell, because the lines around it are not closed",
             Self::Crossing => {
                 "text goes over the line between two columns, so it is not clear which it belongs to"
+            }
+            Self::Touching => {
+                "the texts of two columns are so close that it is not clear where one ends"
+            }
+            Self::Beside => "text is beside the table, on the same line as this row",
+            Self::Alone => {
+                "only one column has text, which can go on from the row above, or be a title"
             }
         }
     }
@@ -88,27 +115,44 @@ impl Fault {
                 "Look at the page there. A larger join_tolerance or intersection_tolerance closes gaps, and crop leaves out what is beside the table."
             }
             Self::Crossing => {
-                "Look at the page there. The words mode gives the text with its place, for a table whose text does not stay in its cells."
+                "Look at the page there. If the row is a total or a remark, leave it out with leave_out, such as {\"Item\": \"\"} for rows without an item. The words mode gives the text with its place, for a table whose text does not stay in its cells."
+            }
+            Self::Touching => {
+                "Look at the page there. Say where the columns are with vertical_strategy explicit and explicit_vertical_lines."
+            }
+            Self::Beside => "Leave out what is beside the table with crop or outside_bbox.",
+            Self::Alone => {
+                "If the text of a column goes on over several lines, name it in wrapped_columns. If each line is a row, set wrapped_columns to []. Leave out a title or remark by its text with leave_out."
             }
         }
     }
 }
 
-/// The tables of the page `seen` in the part that the binding reads.
+/// The tables of a page.
+pub(super) struct Found {
+    pub(super) tables: Vec<Table>,
+    /// The lines of text of a page that has none, where tables start at their names.
+    pub(super) lines: Vec<Vec<Box4>>,
+}
+
+/// The tables of the page `seen` in the part that the binding reads. Where nothing is drawn, they
+/// are found by the names that are `wanted`.
 pub(super) fn of_page(
     seen: &Seen,
     settings: &TableSettings,
+    wanted: &BTreeSet<&str>,
     units: PageUnits,
     limits: &Limits,
     cancel: &AtomicBool,
-) -> Result<Vec<Table>> {
+) -> Result<Found> {
     let area = Area::new(&seen.frame, settings, units);
     let counts = |is_level: bool, is_side: bool| {
         let strategy = match is_level {
             true => settings.horizontal,
             false => settings.vertical,
         };
-        !is_side || strategy == TableStrategy::Lines
+        // Between texts in several rows of headings, a line says what a name is above.
+        strategy == TableStrategy::Lines || !is_side
     };
     let rules = seen.rules.iter();
     let rules = rules.filter(|rule| counts(rule.is_level, rule.is_side));
@@ -133,18 +177,51 @@ pub(super) fn of_page(
         .map(|(bounds, at)| (middle(bounds), bounds, at))
         .collect();
     words.sort_unstable_by_key(|((x, y), _, at)| (*y, *x, *at));
-    let middles: Vec<_> = words.iter().map(|(middle, ..)| *middle).collect();
-    let grids = grids(rules, &middles, exact, &mut work)?;
+    let is_drawn = settings.vertical.is_drawn() && settings.horizontal.is_drawn();
+    let mut rest = Vec::new();
+    let shapes = if is_drawn {
+        let middles: Vec<_> = words.iter().map(|(middle, ..)| *middle).collect();
+        let grids = grids(rules, &middles, exact, &mut work)?;
+        grids.into_iter().map(Shape::drawn).collect()
+    } else {
+        let guides = |places, is_level| {
+            let found = seen.frame.guides(places, is_level, units);
+            found.ok_or_else(|| {
+                let key = match is_level {
+                    true => "explicit_horizontal_lines",
+                    false => "explicit_vertical_lines",
+                };
+                invalid(&format!("the page is not large enough for the places in {key}"))
+                    .with_remediation("Count the places from the top left of the page, in the units of the binding, or leave out this page with pages.")
+            })
+        };
+        let mut finder = Finder {
+            words: &seen.words,
+            lines: lines(&seen.words, |bounds| area.has(bounds)),
+            rules,
+            settings,
+            names: Names::new(wanted),
+            upright: guides(&settings.upright_guides, false)?,
+            level: guides(&settings.level_guides, true)?,
+            exact,
+            work: &mut work,
+        };
+        let shapes = finder.find()?;
+        if shapes.is_empty() {
+            rest = finder.lines.iter().map(boxes).collect();
+        }
+        shapes
+    };
     let mut looks = Work {
         most: limits.pdf_tokens().saturating_mul(LOOKS),
         done: 0,
         cancel,
     };
-    let mut tables = Vec::with_capacity(grids.len());
-    for (number, grid) in (1..).zip(grids) {
+    let mut tables = Vec::with_capacity(shapes.len());
+    for (number, shape) in (1..).zip(shapes) {
         let table = Table::new(
             number,
-            grid,
+            shape,
             &words,
             &seen.words,
             settings,
@@ -153,7 +230,10 @@ pub(super) fn of_page(
         );
         tables.push(table.map_err(|error| in_table(error, number, None))?);
     }
-    Ok(tables)
+    Ok(Found {
+        tables,
+        lines: rest,
+    })
 }
 
 /// Say which table and row of the page `error` is about.
@@ -171,29 +251,42 @@ type Placed = ((i64, i64), [i64; 4], usize);
 impl Table {
     fn new(
         number: u32,
-        grid: Grid,
+        shape: Shape,
         placed: &[Placed],
         words: &[Word],
         settings: &TableSettings,
         looks: &mut Work<'_>,
         limits: &Limits,
     ) -> Result<Self> {
+        let grid = shape.grid;
         let [left, top, right, bottom] = grid.bounds(&(0..grid.rows()), &(0..grid.columns()));
         let from = placed.partition_point(|((_, y), ..)| *y < top);
         let to = placed.partition_point(|((_, y), ..)| *y <= bottom);
         looks.add(to - from)?;
         let mut of_cells: Vec<Vec<usize>> = grid.cells.iter().map(|_| Vec::new()).collect();
         let (mut lost, mut crossing) = (BTreeSet::new(), Vec::new());
+        let (mut touching, mut beside) = (Vec::new(), BTreeSet::new());
         // The row or column that a place is in. One on a line is in that after it.
         let within = |lines: &[i64], place: i64| {
             let after = lines.partition_point(|line| *line <= place);
             after.clamp(1, lines.len() - 1) - 1
         };
         for ((x, y), bounds, at) in &placed[from..to] {
+            // Raised text can be nearer to the line above than to its own.
+            let row = match &shape.rows {
+                None => within(&grid.ys, *y),
+                Some(rows) => match rows.get(&words[*at].line) {
+                    None => continue,
+                    Some(row) => *row,
+                },
+            };
             if *x < left || *x > right {
+                if shape.is_spaced {
+                    beside.insert(row);
+                }
                 continue;
             }
-            let (row, column) = (within(&grid.ys, *y), within(&grid.xs, *x));
+            let column = within(&grid.xs, *x);
             let Some(cell) = grid.cell(row, column) else {
                 lost.insert(row);
                 continue;
@@ -206,6 +299,18 @@ impl Table {
             // Beside the table there is no other cell that it could belong to.
             let is_over = columns.start > 0 && bounds[0] + over < grid.xs[columns.start]
                 || columns.end < grid.columns() && bounds[2] - over > grid.xs[columns.end];
+            // What is next to it on the line, which is after it in the order of the page.
+            if shape.is_spaced
+                && let Some(next) = words
+                    .get(*at + 1)
+                    .filter(|next| next.line == words[*at].line)
+            {
+                let next = box_of(next);
+                let other = within(&grid.xs, middle(next).0);
+                if other > column && next[0] >= bounds[0] && is_close(bounds, &next) {
+                    touching.push((row, column, other));
+                }
+            }
             if is_over {
                 crossing.push((row, first.min(columns.start), last.max(columns.start)));
             }
@@ -224,11 +329,25 @@ impl Table {
             grid,
             lost,
             crossing,
+            touching,
+            beside,
+            alone: shape.alone,
+            above: Vec::new(),
+            is_drawn: settings.vertical.is_drawn() && settings.horizontal.is_drawn(),
+            below: shape.below,
+            is_proposed: shape.is_proposed,
             start: 0,
             names: Vec::new(),
             uneven: Vec::new(),
         };
-        table.name(&settings.naming, limits.field_bytes)?;
+        match shape.names {
+            None => table.name(&settings.naming, limits.field_bytes)?,
+            Some((names, start)) => {
+                let is_short = |name: &String| name.len() <= limits.field_bytes;
+                limit(names.iter().flatten().all(is_short), "PDF field bytes")?;
+                (table.names, table.start) = (names, start.min(table.grid.rows()));
+            }
+        }
         Ok(table)
     }
 
@@ -280,9 +399,40 @@ impl Table {
         names.filter_map(move |(at, own)| (own.as_deref() == Some(name)).then_some(at))
     }
 
+    /// Find the value of each column that `repeats` in the rows where it is empty: without lines,
+    /// a merged cell looks like one with text and empty ones below it.
+    pub(super) fn fill(&mut self, repeats: &[bool]) {
+        if self.is_drawn {
+            return;
+        }
+        let columns = repeats.iter().enumerate().map(|(column, repeats)| {
+            repeats.then(|| {
+                let mut last = None;
+                let rows = 0..self.grid.rows();
+                let rows = rows.map(|row| {
+                    let own = self.grid.cell(row, column);
+                    if row >= self.start && own.is_some_and(|cell| !self.texts[cell].is_empty()) {
+                        last = own;
+                    }
+                    last
+                });
+                rows.collect()
+            })
+        });
+        self.above = columns.collect();
+    }
+
+    /// The cell that a row has its value of a column from, when that is one above it.
+    fn above(&self, row: usize, column: usize) -> Option<usize> {
+        *self.above.get(column)?.as_ref()?.get(row)?
+    }
+
     /// What a row has in a column: the text of the cell, which is empty where a merged one only
     /// covers it. None where there is no cell.
     pub(super) fn text(&self, row: usize, column: usize, repeats: &[bool]) -> Option<&str> {
+        if let Some(cell) = self.above(row, column) {
+            return Some(&self.texts[cell]);
+        }
         let number = self.grid.cell(row, column)?;
         let cell = &self.grid.cells[number];
         let is_first = cell.columns.start == column && (cell.rows.start == row || repeats[column]);
@@ -307,6 +457,12 @@ impl Table {
                 false => Kind::Nothing,
             };
         }
+        // It can be blank where a record goes on, so that only a text says that it is none.
+        if self.alone.contains(&row)
+            && !left_out.has_text(|column| self.text(row, column, repeats).map(str::to_owned))
+        {
+            return Kind::Wrong(Fault::Alone);
+        }
         if left_out.has(|column| Some(self.text(row, column, repeats).unwrap_or(""))) {
             return Kind::LeftOut;
         }
@@ -322,8 +478,14 @@ impl Table {
             let has_row = *at == row || covers.is_some_and(|rows| rows.contains(&row));
             has_row && read.iter().any(|column| (first..=last).contains(&column))
         };
-        match self.crossing.iter().any(is_read) {
-            true => Kind::Wrong(Fault::Crossing),
+        if self.beside.contains(&row) {
+            return Kind::Wrong(Fault::Beside);
+        }
+        if self.crossing.iter().any(is_read) {
+            return Kind::Wrong(Fault::Crossing);
+        }
+        match self.touching.iter().any(is_read) {
+            true => Kind::Wrong(Fault::Touching),
             false => Kind::Record,
         }
     }
@@ -367,7 +529,7 @@ impl Table {
     ) -> Region {
         let edges = match column {
             None => self.grid.bounds(&(row..row + 1), &(0..self.grid.columns())),
-            Some(column) => match self.grid.cell(row, column) {
+            Some(column) => match (self.above(row, column)).or(self.grid.cell(row, column)) {
                 Some(cell) => {
                     let cell = &self.grid.cells[cell];
                     self.grid.bounds(&cell.rows, &cell.columns)

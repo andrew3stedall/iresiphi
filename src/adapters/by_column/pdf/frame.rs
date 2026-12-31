@@ -237,6 +237,24 @@ impl Frame {
         ]
     }
 
+    /// The places that divide the columns, or the rows when they are level, which a binding gives
+    /// in `units`. None when they are not on the page, or two of them are one there.
+    pub(super) fn guides(
+        &self,
+        places: &[Length],
+        is_level: bool,
+        units: PageUnits,
+    ) -> Option<Vec<i64>> {
+        let places = places.iter().map(|place| {
+            let [x, y, ..] = self.ticks_of([*place; 4], units);
+            if is_level { y } else { x }
+        });
+        let places: Vec<i64> = places.collect();
+        let side = self.sides[usize::from(is_level)];
+        let is_on_page = places.last().is_none_or(|last| *last <= side);
+        (is_on_page && places.is_sorted_by(|a, b| a < b)).then_some(places)
+    }
+
     /// The width and height of the visible area, as the edges of records in points count them.
     pub(super) fn size(&self) -> [i32; 2] {
         let [_, _, width, height] = self.edges(self.visible(), PageUnits::Points);

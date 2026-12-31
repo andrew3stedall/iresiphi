@@ -133,8 +133,8 @@ pub fn inspect_with_cancel(
         let at = inspection.table(Vec::new(), TableContents::default())?;
         inspection.tables[at].note(Note {
             code: "NO_TABLE",
-            message: "there is no table with drawn lines in what is read".into(),
-            remediation: "A table needs both level and upright lines between its cells. The words and lines modes read text without them.".into(),
+            message: "there is no table in what is read that is divided as the binding says".into(),
+            remediation: "With the strategy lines, a table needs both level and upright lines between its cells. Set vertical_strategy and horizontal_strategy to text for one that has only space between them.".into(),
             places: Vec::new(),
         });
     }

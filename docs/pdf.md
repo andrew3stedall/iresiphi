@@ -79,7 +79,7 @@ class Line(rsp.Record, identity=["page", "table", "row"]):
 rsp.pdf("invoice.pdf", mode="table", ocr="never", number_format={"thousands": ","})
 ```
 
-**Only tables with drawn lines are read.** There have to be lines, or colored areas, between the columns and between the rows. A table that is set apart only by space is not found yet: use the words or lines mode for it. A table that goes on over several pages is a table on each of them.
+**Lines divide the cells, unless the binding says otherwise.** There have to be drawn lines, or colored areas, between the columns and between the rows. For a table that is set apart only by space, see [Tables without lines](#tables-without-lines). A table that goes on over several pages is a table on each of them.
 
 Beside its columns, a table has `file`, `page`, `table` and `row`, all `int64`. `table` counts the tables of a page from the top down, also those that are not read. `row` counts the rows of the table with its headings, so the first record is usually row 2. If the table itself has a column with one of these names and the recipe reads that name, the run fails: name the columns with `columns`.
 
@@ -117,6 +117,8 @@ rsp.pdf("orders.pdf", mode="table", ocr="never", header_rows=2, repeated_columns
 
 The evidence of each of these rows points to the whole merged cell. A value is never repeated over columns.
 
+Without lines, a merged cell looks like a cell with text and empty ones below it. So there, an empty cell of a column in `repeated_columns` has the last value above it in the table, also where nothing was meant to be there.
+
 ### Rows that are not records
 
 `leave_out` names rows such as subtotals by what a column holds, as for [CSV and Excel files](wiki/builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite): `leave_out={"Item": {"starts_with": "Subtotal"}}`. The manifest counts them in `left_out`. A merged cell counts as text of its first column, and of all its rows when the column is in `repeated_columns`.
@@ -141,11 +143,50 @@ Every table that has all columns the recipe and the binding name is read. Other 
 
 A file without any table fails with `INVALID_PDF`, and one where no table has the columns with `INVALID_PROJECTION`. `inspect` lists the tables that have the same columns together, with where each is in `drawn`.
 
+### Tables without lines
+
+With `"text"` for both strategies, the space between the texts divides the table:
+
+```text
+Item  Description        Qty    Amount
+A1    Hex bolt M8          4  1,250.50
+      zinc plated
+B2    Washer             150     10.00
+```
+
+```python
+rsp.pdf("invoice.pdf", mode="table", ocr="never",
+        vertical_strategy="text", horizontal_strategy="text",
+        wrapped_columns=["Description"], number_format={"thousands": ","})
+```
+
+No pattern or position is needed. The table starts at the line with the names that the recipe and the binding read, in any order. So the record can leave out columns, but name at least two that tell the line apart from other text. To see the names, call `inspect` without a recipe: it proposes the headings it finds, with the note `HEADINGS_PROPOSED`. Names on two lines, and headings over several columns, are read with `header_rows` as above. `header_row` is not for these tables.
+
+| Setting | Meaning |
+| --- | --- |
+| `vertical_strategy="text"` | The columns are divided where all rows have space between the texts |
+| `horizontal_strategy="text"` | Each line of text is a row, apart from lines that go on with a text of `wrapped_columns` |
+| `"explicit"` | The columns are divided at `explicit_vertical_lines`, such as `[50, 110, "290.5"]`, or the rows at `explicit_horizontal_lines`. The places are in `units` from the left or the top of the page, and the first and last are the edges of the table |
+| `wrapped_columns` | The columns whose text can go on over several lines. A line with text only in these belongs to the row it is nearest to, and to the row above when it is as near to both. `[]` says that every line is a row |
+
+The two strategies do not have to be the same: `vertical_strategy="text"` with lines between the rows is common on invoices. A table with only `columns` and no row of names needs at least two of them.
+
+The table ends at a gap that is much higher than those between its rows. What is below is not read. The manifest counts it in `tables` as `lines_below`, and `inspect` has the note `TEXT_BELOW_TABLE`. A total directly below the rows is a row: leave it out by a column that it does not fill, such as `leave_out={"Item": ""}`.
+
+**What is not clear fails, and is never guessed.** The message names the page, and the table and row where there is one:
+
+- the space between two columns is no wider than a space between two words, or could be in several places. Give the places with `explicit_vertical_lines`
+- two texts of a row are so close that they can be one, or a text goes over the place between two columns
+- a line has text in only one column, and `wrapped_columns` does not say whether it goes on with a row
+- text is beside the table, on the same line as a row. Leave it out with `crop`
+- a line below the gap fits the columns, so the table may go on there
+- a later page has text that fits the columns, but not the names
+
 ### How the lines are found
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `vertical_strategy`, `horizontal_strategy` | `"lines"` | `"lines"` takes drawn lines, thin rectangles and the sides of colored areas. `"lines_strict"` leaves out the sides of colored areas, for a table whose shading does not follow its cells. Where lines are drawn through most of the table, the shading beside them divides nothing, so a merged cell can be on striped rows |
+| `vertical_strategy`, `horizontal_strategy` | `"lines"` | `"lines"` takes drawn lines, thin rectangles and the sides of colored areas. `"lines_strict"` leaves out the sides of colored areas, for a table whose shading does not follow its cells. `"text"` and `"explicit"` are for [tables without lines](#tables-without-lines). Where lines are drawn through most of the table, the shading beside them divides nothing, so a merged cell can be on striped rows |
 | `snap_tolerance` | 3 | Lines beside each other that are at most so far apart are one line |
 | `join_tolerance` | 3 | Lines with at most such a gap between them go on with each other |
 | `intersection_tolerance` | 3 | A line that ends at most so far from another one meets it |

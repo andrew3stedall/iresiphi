@@ -6,13 +6,15 @@ use super::super::super::{
     leave_out::NotRecords,
     pdf_settings::{PdfColumn, PdfSettings, TableField},
     schemas::UnreadNames,
-    table_settings::{Naming, TableSettings},
+    table_settings::{Naming, TableSettings, TableStrategy},
 };
 use super::super::Checked;
 use super::super::one_by_one::{After, OneByOne, Wrong};
 use super::super::takes::{Take, boxed};
 use super::document::Seen;
-use super::tables::{Kind, Table, in_table, of_page, wrong};
+use super::gutters::is_row;
+use super::headings::Box4;
+use super::tables::{Found, Kind, Table, in_table, of_page, wrong};
 use super::{err, invalid};
 use crate::columns::Form;
 use crate::model::*;
@@ -31,6 +33,17 @@ pub(super) struct Tally {
     /// Of a table that lacks the fewest columns: how many, and the first of them.
     closest: Option<(usize, String)>,
     unread: UnreadNames,
+    /// The lines of text below tables, where these have no lines between their rows.
+    below: Option<usize>,
+    /// Where the columns of the last table are, when the last page that was read has one that only
+    /// starts at its names.
+    ends: Option<Vec<i64>>,
+    /// Whether a page was read, and the lines of the first one if it has no table: its number and
+    /// their words. That page can go on with a table of the pages before.
+    has_pages: bool,
+    begins: Option<(usize, Vec<Vec<Box4>>)>,
+    /// The first page that seems to go on with a table, but does not have its names.
+    goes_on: Option<usize>,
     /// Whether some tables were not looked at, because there are too many records before them.
     has_enough: bool,
 }
@@ -58,7 +71,44 @@ impl Tally {
             self.lacks(lacks, name);
         }
         self.unread.merge(&later.unread);
+        self.below = match (self.below, later.below) {
+            (None, None) => None,
+            (own, later) => Some(own.unwrap_or(0) + later.unwrap_or(0)),
+        };
+        if later.has_pages {
+            let goes_on = later
+                .begins
+                .as_ref()
+                .and_then(|(page, lines)| self.fits(*page, lines));
+            self.goes_on = self.goes_on.or(goes_on).or(later.goes_on);
+            if !self.has_pages {
+                self.begins = later.begins;
+            }
+            self.has_pages = true;
+            self.ends = later.ends;
+        }
         self.has_enough |= later.has_enough;
+    }
+
+    /// Note the lines of a page that was read, by its number, and where the columns of its last
+    /// table are. One without a table has none.
+    fn turn(&mut self, page: usize, ends: Option<Vec<i64>>, lines: Vec<Vec<Box4>>) {
+        if ends.is_none() {
+            self.goes_on = self.goes_on.or(self.fits(page, &lines));
+            if !self.has_pages {
+                self.begins = Some((page, lines));
+            }
+        }
+        self.has_pages = true;
+        self.ends = ends;
+    }
+
+    /// The page, if several of its lines are like rows of the table before it.
+    fn fits(&self, page: usize, lines: &[Vec<Box4>]) -> Option<usize> {
+        let edges = self.ends.as_ref()?;
+        let least = if edges.len() > 3 { 1 } else { 2 };
+        let rows = lines.iter().filter(|line| is_row(edges, line));
+        (rows.take(least).count() == least).then_some(page)
     }
 
     fn lacks(&mut self, count: usize, name: String) {
@@ -79,11 +129,37 @@ impl Tally {
         TablesRead {
             read: self.read,
             passed_over: self.passed_over,
+            lines_below: self.below,
         }
     }
 
     /// What is wrong with the tables of a file, of which all pages were read.
-    pub(super) fn check(&self) -> Result<()> {
+    pub(super) fn check(&self, settings: Option<&TableSettings>) -> Result<()> {
+        if let Some(page) = self.goes_on {
+            return Err(err(
+                "INVALID_PROJECTION",
+                format!("page {page}: lines fit the columns of the table before it, but the names of the columns are not there"),
+            )
+            .with_remediation("The table can go on there. Read these pages by themselves, with the names of the columns in columns, or leave the page out with pages."));
+        }
+        let is_spaced = settings.is_some_and(|settings| settings.vertical == TableStrategy::Text);
+        if self.found == 0 && is_spaced {
+            let named =
+                settings.is_some_and(|settings| matches!(settings.naming, Naming::Columns(_)));
+            let message = match named {
+                true => "no line has as many texts as the binding names columns",
+                false => "no line has the names of all columns that are read",
+            };
+            return Err(err("INVALID_PROJECTION", message).with_remediation("Name each column as the page does, on one line, or say with header_rows how many lines the names take. A heading above others is part of the name, as in \"Price / Unit\". Use inspect to see which names there can be."));
+        }
+        if self.found == 0
+            && settings.is_some_and(|settings| {
+                !settings.vertical.is_drawn() || !settings.horizontal.is_drawn()
+            })
+        {
+            return Err(invalid("there is no table with these columns and rows in what is read")
+                .with_remediation("Look at the pages. Lines have to be drawn across the places that the binding gives, and text rows need a line with all names of columns that are read."));
+        }
         if self.found == 0 {
             return Err(invalid("there is no table with drawn lines in what is read")
                 .with_remediation("A table needs both level and upright lines between its cells. Use inspect to see which tables a file has, and the words or lines mode for one without."));
@@ -149,7 +225,18 @@ impl<'a> Reads<'a> {
             boxed(error)
         };
         let units = self.settings.units;
-        let tables = of_page(seen, self.tables, units, limits, cancel).map_err(on_page)?;
+        let wanted: BTreeSet<&str> = self.wanted().collect();
+        let found = of_page(seen, self.tables, &wanted, units, limits, cancel);
+        let Found { mut tables, lines } = found.map_err(on_page)?;
+        if self.tables.horizontal == TableStrategy::Text {
+            let below = tables.iter().map(|table| table.below).sum::<usize>();
+            tally.below = Some(tally.below.unwrap_or(0) + below);
+            // Lines around the columns would say where the table goes on.
+            if !self.tables.vertical.is_drawn() {
+                let ends = tables.last().map(|table| table.grid.xs.clone());
+                tally.turn(page + 1, ends, lines);
+            }
+        }
         tally.found += tables.len();
         if let Some(index) = self.tables.index
             && tables.len() < index
@@ -160,12 +247,12 @@ impl<'a> Reads<'a> {
                 "Say which pages have the table with pages, or leave table_index out.",
             )));
         }
-        let wanted = |table: &&Table| {
+        let is_wanted = |table: &&mut Table| {
             self.tables
                 .index
                 .is_none_or(|own| table.number as usize == own)
         };
-        for table in tables.iter().filter(wanted) {
+        for table in tables.iter_mut().filter(is_wanted) {
             let in_this = |error| on_page(in_table(error, table.number, None));
             let width = table.grid.columns();
             let Some(plan) = self.plan(table, tally).map_err(in_this)? else {
@@ -174,6 +261,8 @@ impl<'a> Reads<'a> {
                 tally.passed.entry(width).or_insert(place);
                 continue;
             };
+            table.fill(&plan.repeats);
+            let table = &*table;
             tally.read += 1;
             tally.widths.insert(width);
             let names = table.names.iter().enumerate();
@@ -218,6 +307,15 @@ impl<'a> Reads<'a> {
         Ok(())
     }
 
+    /// The names of the columns that the recipe or the binding needs.
+    fn wanted(&self) -> impl Iterator<Item = &'a str> {
+        let own = self.fields.iter().filter_map(|field| match field {
+            TableField::Named(name) => Some(name.as_str()),
+            TableField::Place(..) => None,
+        });
+        own.chain(self.tables.named_columns())
+    }
+
     /// What a record says of its own place.
     fn place(&self, column: PdfColumn, page: usize, table: &Table, row: usize) -> String {
         let number = match column {
@@ -231,13 +329,7 @@ impl<'a> Reads<'a> {
 
     /// Where `table` has what is read. None when it does not have all of it.
     fn plan(&self, table: &Table, tally: &mut Tally) -> Result<Option<Plan<'a>>> {
-        let own = self.fields.iter().filter_map(|field| match field {
-            TableField::Named(name) => Some(name.as_str()),
-            TableField::Place(..) => None,
-        });
-        let others = self.tables.repeated.iter().map(String::as_str);
-        let wanted = own.chain(others).chain(self.tables.leave_out.columns());
-        let wanted: BTreeSet<&str> = wanted.collect();
+        let wanted: BTreeSet<&str> = self.wanted().collect();
         let named = matches!(self.tables.naming, Naming::Columns(_));
         if named && table.names.is_empty() {
             return Ok(None);

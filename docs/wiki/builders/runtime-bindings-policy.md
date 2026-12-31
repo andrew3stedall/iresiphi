@@ -73,13 +73,13 @@ with rsp.run(recipe, files) as result:
 ### Syntax
 
 ```python signature
-rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, header_rows=None, columns=None, repeated_columns=None, leave_out=None, pages=None, table_index=None, crop=None, within_bbox=None, outside_bbox=None, vertical_strategy=None, horizontal_strategy=None, snap_tolerance=None, join_tolerance=None, intersection_tolerance=None, edge_min_length=None, date_format=None, timestamp_format=None, timezone=None, number_format=None)
+rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, header_rows=None, columns=None, repeated_columns=None, wrapped_columns=None, leave_out=None, pages=None, table_index=None, crop=None, within_bbox=None, outside_bbox=None, vertical_strategy=None, horizontal_strategy=None, explicit_vertical_lines=None, explicit_horizontal_lines=None, snap_tolerance=None, join_tolerance=None, intersection_tolerance=None, edge_min_length=None, date_format=None, timestamp_format=None, timezone=None, number_format=None)
 ```
 
 ### Arguments
 
 - **`path`** *(required)*: Path to a PDF file, or a list of paths read as one source. The column `file` tells their records apart. See [Several files](../../pdf.md#several-files).
-- **`mode`** *(required)*: What each record is: `"words"`, `"lines"`, `"blocks"`, or `"table"` for the rows of [tables with drawn lines](../../pdf.md#tables). A line goes across all columns of text on the page.
+- **`mode`** *(required)*: What each record is: `"words"`, `"lines"`, `"blocks"`, or `"table"` for the rows of [tables](../../pdf.md#tables). A line goes across all columns of text on the page.
 - **`ocr`** *(required)*: `"never"`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`field_bboxes`** *(optional, default `True`)*: Whether [evidence](../classes/run-result.md#evidence) has `field_locations`, which says where on the page each field comes from. `False` takes less memory.
 - **`units`** *(optional, default `"points"`)*: `"points"` gives places in points from the top left of the visible page, with 2 decimal places. `"normalized"` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
@@ -87,10 +87,12 @@ rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, 
 The others are only for `mode="table"`, and [PDF sources](../../pdf.md#tables) explains them:
 
 - **`header_row`**, **`header_rows`**, **`columns`** *(optional)*: Where the column names are, or the names themselves from the left. A heading over several columns gives names such as `Price / Unit`.
-- **`repeated_columns`** *(optional)*: The columns in which every row that a merged cell covers has its value. In others only the first row has it.
+- **`repeated_columns`** *(optional)*: The columns in which every row that a merged cell covers has its value. In others only the first row has it. Without lines, an empty cell has the last value above it.
+- **`wrapped_columns`** *(optional)*: The columns whose text can go on over several lines of a row, for tables without lines between the rows.
 - **`leave_out`** *(optional)*: Rows that are not records, such as subtotals, as for `csv`.
 - **`pages`**, **`table_index`**, **`crop`**, **`within_bbox`**, **`outside_bbox`** *(optional)*: Which pages, tables or parts of a page are read.
-- **`vertical_strategy`**, **`horizontal_strategy`**, **`snap_tolerance`**, **`join_tolerance`**, **`intersection_tolerance`**, **`edge_min_length`** *(optional)*: What counts as a line of a table. Lengths are `int`, `Decimal` or text, and never `float`.
+- **`vertical_strategy`**, **`horizontal_strategy`** *(optional)*: What divides the columns and the rows: `"lines"`, `"lines_strict"`, `"text"` for the space between texts, or `"explicit"` for the places in **`explicit_vertical_lines`** and **`explicit_horizontal_lines`**. See [Tables without lines](../../pdf.md#tables-without-lines).
+- **`snap_tolerance`**, **`join_tolerance`**, **`intersection_tolerance`**, **`edge_min_length`** *(optional)*: What counts as a line of a table. Lengths are `int`, `Decimal` or text, and never `float`.
 - **`date_format`**, **`timestamp_format`**, **`timezone`**, **`number_format`** *(optional)*: How values are written, as for `csv`.
 
 A scan that was made searchable holds its words as invisible text. That is left out, so such a file gives no records and **no error**.
@@ -160,6 +162,36 @@ with rsp.run(rsp.recipe("lines", found), {"lines": binding}, rsp.policy(evidence
 2 A1 10.00
 2 A1 5.00
 page:1 table:1 row:4
+```
+
+The table in [pdf_text_tables.pdf](../../../tests/fixtures/pdf_text_tables.pdf) has no lines. It is found by the names of its columns:
+
+```python
+class Item(rsp.Record, identity=["page", "table", "row"]):
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    description = rsp.text("Description")
+    amount = rsp.decimal("Amount")
+
+
+items = rsp.source("items", Item)
+found = rsp.output("found", one_row_per=items,
+                   columns={"description": items.description, "amount": items.amount})
+binding = rsp.pdf("pdf_text_tables.pdf", mode="table", ocr="never", vertical_strategy="text",
+                  horizontal_strategy="text", wrapped_columns=["Description"],
+                  leave_out={"Description": ""}, number_format={"thousands": ","})
+with rsp.run(rsp.recipe("items", found), {"items": binding}) as result:
+    for row in result.rows("found"):
+        print(row["description"], row["amount"])
+    print(result.manifest["sources"]["items"]["left_out"])
+```
+
+```text
+Hex bolt M8 zinc plated 1250.50
+Washer 3.00
+Wall anchor 10.00
+1
 ```
 
 ---

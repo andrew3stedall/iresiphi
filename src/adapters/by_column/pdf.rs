@@ -4,7 +4,9 @@
 //!
 //! For tables, `rules.rs` takes the lines that a page draws, `area.rs` keeps the part of the page
 //! that the binding names, `grid.rs` makes cells of the lines, `tables.rs` puts the words in them
-//! and names the columns, and `table_records.rs` makes the records that a source reads.
+//! and names the columns, and `table_records.rs` makes the records that a source reads. For tables
+//! without lines, `aligned.rs` makes the cells: `headings.rs` finds the names of the columns,
+//! `gutters.rs` the space between them, and `text_rows.rs` the lines of each row.
 //!
 //! `containers.rs` checks a file before it is opened, and `contents.rs` that it has all its pages.
 //! `effort.rs` says how much of a damaged file is read for that. `weigh.rs` checks a page before it
@@ -16,6 +18,7 @@
 //!
 //! Several threads take some pages each. The words of a page go to every source before the next
 //! page is read, so that no thread holds more than those of one page.
+mod aligned;
 mod area;
 mod containers;
 mod contents;
@@ -25,6 +28,8 @@ mod fonts;
 mod frame;
 mod glyphs;
 mod grid;
+mod gutters;
+mod headings;
 mod images;
 mod look;
 mod reach;
@@ -32,6 +37,7 @@ mod records;
 mod rules;
 mod table_records;
 mod tables;
+mod text_rows;
 mod unpacked;
 mod weigh;
 mod words;
@@ -346,7 +352,7 @@ impl<'a, 'r: 'a> File<'a, 'r> {
                     if is_whole
                         && !stopped
                         && !tally.has_enough()
-                        && let Err(error) = tally.check()
+                        && let Err(error) = tally.check(wanted.settings.tables.as_ref())
                     {
                         one.reading.progress.wrong((one.file, usize::MAX));
                         let usable = failure.map_or(0, |failure| failure.usable);

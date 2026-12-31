@@ -239,9 +239,12 @@ export type Length = number | string;
 /** The left, top, right and bottom edges, from the top left of the visible page, in `units`. */
 export type Box = readonly [Length, Length, Length, Length];
 
+/** What divides the columns or rows of a table. */
+export type TableStrategy = 'lines' | 'lines_strict' | 'text' | 'explicit';
+
 /** Which tables of a PDF are read, and how. */
 export type PdfTableOptions = PdfText & {
-  /** Each row of a table whose cells are divided by lines is a record. */
+  /** Each row of a table is a record. */
   mode: 'table';
   /** The first row with names, from 1. The rows above it are not read. */
   headerRow?: number;
@@ -251,6 +254,8 @@ export type PdfTableOptions = PdfText & {
   columns?: readonly (string | null)[];
   /** The columns in which each row that a merged cell covers has its value. In others only the first has it. */
   repeatedColumns?: readonly string[];
+  /** The columns whose text can go on over several lines of a row, for rows without lines between them. */
+  wrappedColumns?: readonly string[];
   leaveOut?: LeaveOut;
   /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
   pages?: readonly (number | string)[];
@@ -262,9 +267,17 @@ export type PdfTableOptions = PdfText & {
   withinBbox?: Box;
   /** Read only words and lines that are completely outside of this box. */
   outsideBbox?: Box;
-  /** `lines_strict` leaves out the sides of colored areas. */
-  verticalStrategy?: 'lines' | 'lines_strict';
-  horizontalStrategy?: 'lines' | 'lines_strict';
+  /**
+   * What divides the columns. `lines_strict` leaves out the sides of colored areas, `text` takes
+   * the space between texts, and `explicit` the places in `explicitVerticalLines`.
+   */
+  verticalStrategy?: TableStrategy;
+  /** The same for the rows. */
+  horizontalStrategy?: TableStrategy;
+  /** Places from the left of the visible page, in `units`. */
+  explicitVerticalLines?: readonly Length[];
+  /** Places from its top. */
+  explicitHorizontalLines?: readonly Length[];
   /** In points, 3 when left out: lines so close beside each other are one, */
   snapTolerance?: Length;
   /** lines with such a gap go on with each other, */
@@ -296,16 +309,17 @@ export function pdf(path: Files, options: PdfOptions): Binding {
   const table = others as Omit<PdfTableOptions, keyof PdfText | 'mode'>;
   return file(path, 'pdf', {
     ...settings, header_row: table.headerRow, header_rows: table.headerRows, columns: table.columns,
-    repeated_columns: table.repeatedColumns, leave_out: table.leaveOut, pages: table.pages, table_index: table.tableIndex,
+    repeated_columns: table.repeatedColumns, wrapped_columns: table.wrappedColumns, leave_out: table.leaveOut, pages: table.pages, table_index: table.tableIndex,
     crop: table.crop, within_bbox: table.withinBbox, outside_bbox: table.outsideBbox,
     vertical_strategy: table.verticalStrategy, horizontal_strategy: table.horizontalStrategy,
+    explicit_vertical_lines: table.explicitVerticalLines, explicit_horizontal_lines: table.explicitHorizontalLines,
     snap_tolerance: table.snapTolerance, join_tolerance: table.joinTolerance,
     intersection_tolerance: table.intersectionTolerance, edge_min_length: table.edgeMinLength, ...written(table)});
 }
 const tableAllowed = [
-  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'leaveOut', 'pages', 'tableIndex', 'crop', 'withinBbox',
-  'outsideBbox', 'verticalStrategy', 'horizontalStrategy', 'snapTolerance', 'joinTolerance', 'intersectionTolerance',
-  'edgeMinLength'];
+  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'wrappedColumns', 'leaveOut', 'pages', 'tableIndex', 'crop',
+  'withinBbox', 'outsideBbox', 'verticalStrategy', 'horizontalStrategy', 'explicitVerticalLines', 'explicitHorizontalLines',
+  'snapTolerance', 'joinTolerance', 'intersectionTolerance', 'edgeMinLength'];
 
 /** Bind a PostgreSQL table by Unix socket path or PostgreSQL URI. TCP requires an explicit database target allowlist. */
 export const postgres = (socket: string, options: {

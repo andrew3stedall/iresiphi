@@ -68,6 +68,9 @@ async function files(recipe: Recipe) {
   const table = pdf('a.pdf', {mode: 'table', ocr: 'never', columns: ['Item', null], repeatedColumns: ['Item'], pages: [1, '3-'], crop: [0, 0, '99.5', 100], numberFormat: {thousands: ','}});
   const drawn: bigint | undefined = (await inspect(table)).tables[0]?.drawn?.[0]?.page;
   void drawn;
+  pdf('a.pdf', {mode: 'table', ocr: 'never', verticalStrategy: 'explicit', explicitVerticalLines: [50, '99.5'], horizontalStrategy: 'text', wrappedColumns: ['Item']});
+  // @ts-expect-error there is no such strategy
+  pdf('a.pdf', {mode: 'table', ocr: 'never', verticalStrategy: 'words'});
   // @ts-expect-error only tables have a row of names
   pdf('a.pdf', {mode: 'words', ocr: 'never', headerRow: 2});
   // @ts-expect-error a box has four edges

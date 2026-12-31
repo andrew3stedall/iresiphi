@@ -27,6 +27,9 @@ const TABLE_INDEX: &str = "table_index";
 const HEADER_ROWS: &str = "header_rows";
 const COLUMNS: &str = "columns";
 const REPEATED: &str = "repeated_columns";
+const WRAPPED: &str = "wrapped_columns";
+const UPRIGHT_GUIDES: &str = "explicit_vertical_lines";
+const LEVEL_GUIDES: &str = "explicit_horizontal_lines";
 
 /// The settings that only tables have.
 pub(super) const TABLE_SETTINGS: &[&str] = &[
@@ -45,6 +48,9 @@ pub(super) const TABLE_SETTINGS: &[&str] = &[
     HEADER_ROWS,
     COLUMNS,
     REPEATED,
+    WRAPPED,
+    UPRIGHT_GUIDES,
+    LEVEL_GUIDES,
     LEAVE_OUT,
     DATE_FORMAT,
     TIMESTAMP_FORMAT,
@@ -62,12 +68,23 @@ const DESCRIBED_ELSEWHERE: [&str; 5] = [
 ];
 
 names! {
-    /// What counts as a line between the cells of a table.
+    /// What divides the columns or the rows of a table.
     pub(super) enum TableStrategy {
         /// What is drawn as a line, and the sides of areas that are filled with a color.
         Lines = "lines",
         /// Only what is drawn as a line.
         LinesStrict = "lines_strict",
+        /// The free space between texts.
+        Text = "text",
+        /// The places that the binding gives.
+        Explicit = "explicit",
+    }
+}
+
+impl TableStrategy {
+    /// Whether what is drawn on the page divides the cells.
+    pub(super) const fn is_drawn(self) -> bool {
+        matches!(self, Self::Lines | Self::LinesStrict)
     }
 }
 
@@ -138,6 +155,13 @@ pub(super) struct TableSettings {
     pub(super) naming: Naming,
     /// The columns whose merged cells say the same for every row that they cover.
     pub(super) repeated: Vec<String>,
+    /// The columns whose text can go on over several lines of one row. None when the binding
+    /// does not say.
+    pub(super) wrapped: Option<Vec<String>>,
+    /// The places that divide the columns and the rows, with the outer edges, in the units of
+    /// the binding. Each is empty unless its strategy is explicit.
+    pub(super) upright_guides: Vec<Length>,
+    pub(super) level_guides: Vec<Length>,
     pub(super) leave_out: LeaveOut,
     described: Vec<(&'static str, Json)>,
 }
@@ -198,10 +222,7 @@ fn pages(value: &Json) -> Result<Vec<PageRange>> {
 }
 
 fn corners(key: &str, value: &Json, units: PageUnits) -> Result<[Length; 4]> {
-    let most = match units {
-        PageUnits::Points => i64::from(i32::MAX / PageUnits::Points.in_one()) * IN_ONE,
-        PageUnits::Normalized => IN_ONE,
-    };
+    let most = furthest(units);
     let edges = value
         .as_array()
         .into_iter()
@@ -216,6 +237,29 @@ fn corners(key: &str, value: &Json, units: PageUnits) -> Result<[Length; 4]> {
             "{key} must be the left, top, right and bottom edge of a box in {units} from the top left of the page, each a whole number or a text such as \"72.5\""
         ))),
     }
+}
+
+/// The furthest that a place can be from the top left of the page.
+fn furthest(units: PageUnits) -> i64 {
+    match units {
+        PageUnits::Points => i64::from(i32::MAX / PageUnits::Points.in_one()) * IN_ONE,
+        PageUnits::Normalized => IN_ONE,
+    }
+}
+
+fn guides(key: &str, value: &Json, units: PageUnits) -> Result<Vec<Length>> {
+    let places = value.as_array().into_iter().flatten();
+    let places = places.map(Length::from_json).collect::<Option<Vec<_>>>();
+    let places = places.filter(|places| {
+        places.len() > 1
+            && places.is_sorted_by(|a, b| a < b)
+            && places.last().is_some_and(|last| last.0 <= furthest(units))
+    });
+    places.ok_or_else(|| {
+        invalid(format!(
+            "{key} must be at least two places in {units} in ascending order, with both outer edges, each a whole number or a text such as \"72.5\""
+        ))
+    })
 }
 
 /// Names that are each there once, and are not blank.
@@ -280,21 +324,58 @@ impl TableSettings {
             }
             Some(value) => Naming::Columns(columns(value)?),
         };
-        let repeated = match get(REPEATED) {
-            None => Vec::new(),
-            Some(value) => {
+        let names = |key: &str| {
+            let names = get(key).map(|value| {
                 let names = value.as_array().and_then(|names| {
                     let names = names.iter().map(|name| name.as_str().map(str::to_owned));
                     names.collect::<Option<Vec<_>>>()
                 });
-                names
-                    .ok_or_else(|| invalid(format!("{REPEATED} must be a list of column names")))?
-            }
+                let names = names
+                    .ok_or_else(|| invalid(format!("{key} must be a list of column names")))?;
+                distinct(key, names.iter().map(String::as_str))?;
+                Ok(names)
+            });
+            names.transpose()
         };
-        distinct(REPEATED, repeated.iter().map(String::as_str))?;
+        let guides = |key: &str, strategy: TableStrategy, axis: &str| match get(key) {
+            Some(value) if strategy == TableStrategy::Explicit => guides(key, value, units),
+            None if strategy == TableStrategy::Explicit => Err(invalid(format!(
+                "{axis} is explicit, so {key} must say where the lines are"
+            ))),
+            Some(_) => Err(invalid(format!("{key} is only for {axis} explicit"))),
+            None => Ok(Vec::new()),
+        };
+        let (vertical, horizontal) = (strategy(VERTICAL)?, strategy(HORIZONTAL)?);
+        let refuse = |keys: &[&str], why: &str| match keys.iter().find(|key| get(key).is_some()) {
+            Some(key) => Err(invalid(format!("{key} {why}"))),
+            None => Ok(()),
+        };
+        if !vertical.is_drawn() && !horizontal.is_drawn() {
+            let tolerances = [SNAP, JOIN, INTERSECTION, MIN_LENGTH];
+            refuse(&tolerances, "is only for a table with drawn lines")?;
+        }
+        if horizontal == TableStrategy::Text {
+            refuse(
+                &[HEADER_ROW],
+                "is not for rows without lines, where the table starts at the line with the column names",
+            )?;
+        } else {
+            refuse(
+                &[WRAPPED],
+                &format!("is only for {HORIZONTAL} text, as the text between two lines is one row"),
+            )?;
+        }
+        if let Naming::Columns(names) = &naming
+            && vertical == TableStrategy::Text
+            && names.len() < 2
+        {
+            return Err(invalid(format!(
+                "{COLUMNS} must name at least two columns, as there is no space between those of one"
+            )));
+        }
         let mut settings = Self {
-            vertical: strategy(VERTICAL)?,
-            horizontal: strategy(HORIZONTAL)?,
+            vertical,
+            horizontal,
             snap: tolerance(SNAP)?,
             join: tolerance(JOIN)?,
             intersection: tolerance(INTERSECTION)?,
@@ -305,13 +386,15 @@ impl TableSettings {
             outside: area(OUTSIDE)?,
             index: number(TABLE_INDEX)?,
             naming,
-            repeated,
+            repeated: names(REPEATED)?.unwrap_or_default(),
+            wrapped: names(WRAPPED)?,
+            upright_guides: guides(UPRIGHT_GUIDES, vertical, VERTICAL)?,
+            level_guides: guides(LEVEL_GUIDES, horizontal, HORIZONTAL)?,
             leave_out: LeaveOut::from_binding(binding)?,
             described: Vec::new(),
         };
         if let Naming::Columns(names) = &settings.naming {
-            let own = settings.leave_out.columns();
-            let mut used = own.chain(settings.repeated.iter().map(String::as_str));
+            let mut used = settings.named_columns();
             let is_known = |name: &str| names.iter().flatten().any(|known| known == name);
             if let Some(name) = used.find(|name| !is_known(name)) {
                 return Err(invalid(format!("{name} is not one of the {COLUMNS}")));
@@ -321,17 +404,25 @@ impl TableSettings {
         Ok(settings)
     }
 
+    /// The columns that the binding itself names, beside those that the recipe reads.
+    pub(super) fn named_columns(&self) -> impl Iterator<Item = &str> {
+        let lists = self.repeated.iter().chain(self.wrapped.iter().flatten());
+        lists.map(String::as_str).chain(self.leave_out.columns())
+    }
+
     /// Every setting that has a value, also where the binding leaves it out.
     fn with_defaults(&self, binding: &Binding) -> Vec<(&'static str, Json)> {
         let known = TABLE_SETTINGS.iter();
         let known = known.filter(|key| !DESCRIBED_ELSEWHERE.contains(key));
         let named = matches!(self.naming, Naming::Columns(_));
+        let has_lines = self.vertical.is_drawn() || self.horizontal.is_drawn();
         let value = |key: &&'static str| {
             let value = match binding.settings.get(*key) {
                 Some(value) => value.clone(),
                 None => match *key {
                     VERTICAL | HORIZONTAL => json!(TableStrategy::Lines),
-                    SNAP | JOIN | INTERSECTION | MIN_LENGTH => json!(3),
+                    SNAP | JOIN | INTERSECTION | MIN_LENGTH if has_lines => json!(3),
+                    HEADER_ROW if self.horizontal == TableStrategy::Text => return None,
                     HEADER_ROW | HEADER_ROWS if !named => json!(1),
                     _ => return None,
                 },

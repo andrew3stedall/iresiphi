@@ -115,6 +115,9 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   says which words and lines are in the part of a page that is read, `pdf/grid.rs` makes the cells
   between the lines, `pdf/tables.rs` gives them their text and the columns their names, and
   `pdf/table_records.rs` makes the records of one source and says which tables it reads.
+  Where lines are missing, `pdf/aligned.rs` makes the cells from the texts or from places in the
+  binding: `pdf/headings.rs` finds the names of the columns, `pdf/gutters.rs` the space between
+  the columns, and `pdf/text_rows.rs` where the rows and the table end.
   `pdf/look.rs` goes through a file for `inspect`, in place of `pdf.rs`. All are
   compiled only with the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
@@ -329,9 +332,10 @@ result.
 `tests/pdf_hostile.rs`, for files that are damaged, encrypted or made to take too much,
 `tests/pdf_inspect.rs`, for what `inspect` says of a file, `tests/pdf_modes.rs`, for lines and
 blocks, `tests/pdf_pages.rs`, for the places on turned and cropped pages, and
-`tests/pdf_tables.rs`, for tables with drawn lines, need the `pdf` feature. They make their files
+`tests/pdf_tables.rs`, for tables with drawn lines, and `tests/pdf_text_tables.rs`, for those without, need the `pdf` feature. They make their files
 with `tests/support/pdf.rs`, `tests/support/pdf_tables.rs` and `tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
-says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf`, `pdf_inspect.pdf` and `pdf_tables.pdf`, which
+says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf`, `pdf_inspect.pdf`, `pdf_tables.pdf` and
+`pdf_text_tables.pdf`, which
 `tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and

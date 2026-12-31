@@ -15,6 +15,8 @@ GOLDEN = json.loads((FIXTURES / 'pdf_words.parity.json').read_text(encoding='utf
 INSPECTED = json.loads((FIXTURES / 'pdf_inspect.parity.json').read_text(encoding='utf-8'))
 TABLES = FIXTURES / 'pdf_tables.pdf'
 DRAWN = json.loads((FIXTURES / 'pdf_tables.parity.json').read_text(encoding='utf-8'))
+TEXT_TABLES = FIXTURES / 'pdf_text_tables.pdf'
+SPACED = json.loads((FIXTURES / 'pdf_text_tables.parity.json').read_text(encoding='utf-8'))
 KINDS = {'int64': int, 'decimal': Decimal, 'string': str}
 
 
@@ -159,6 +161,29 @@ class Pdf(unittest.TestCase):
         self.assertEqual(failure(tables(snap_tolerance=2.5))['code'], 'NON_PORTABLE')
         words = rsp.pdf(TABLES, mode='words', ocr='never', table_index=2)
         self.assertEqual(failure(words)['code'], 'INVALID_BINDING')
+
+    def test_a_table_without_lines_parity(self):
+        def table(**settings):
+            return rsp.pdf(TEXT_TABLES, **{
+                'mode': 'table', 'ocr': 'never', 'vertical_strategy': 'text',
+                'horizontal_strategy': 'text', 'wrapped_columns': 'Description',
+                'repeated_columns': 'Order', 'leave_out': {'Description': ''},
+                'number_format': {'thousands': ','}, **settings})
+
+        self.assertEqual(table()['settings'], SPACED['settings'])
+        guides = table(explicit_vertical_lines=(50, Decimal('99.5')), explicit_horizontal_lines=[1])
+        self.assertEqual(guides['settings']['explicit_vertical_lines'], [50, '99.5'])
+        self.assertEqual(guides['settings']['explicit_horizontal_lines'], [1])
+        recipe, policy = rsp.Recipe(SPACED['canonical_json']), rsp.policy(evidence='full')
+        with rsp.run(recipe, {'rows': table()}, policy) as result:
+            self.assertEqual(list(result.rows('out')), [plain(row) for row in SPACED['rows']])
+            self.assertEqual(placed(result.evidence(), 'source'), SPACED['primary'])
+            source = result.manifest['sources']['rows']
+            self.assertEqual({name: source[name] for name in SPACED['source']}, SPACED['source'])
+        self.assertEqual(rsp.inspect(table()), SPACED['contents'])
+        with self.assertRaises(rsp.IresiphiError) as raised:
+            rsp.run(recipe, {'rows': table(wrapped_columns=None)}, policy)
+        self.assertEqual({name: raised.exception.record[name] for name in SPACED['not_wrapped']}, SPACED['not_wrapped'])
 
     def test_a_limit_can_be_set(self):
         for limit in ('pdf_pages', 'pdf_stream_bytes', 'pdf_tokens'):

@@ -150,6 +150,20 @@ impl NotRecords<'_> {
         found
     }
 
+    /// Whether one of the cells has a text that says so, and is not only blank. This counts
+    /// nothing.
+    pub(super) fn has_text(&self, cell: impl Fn(usize) -> Option<String>) -> bool {
+        self.columns.iter().any(|(position, texts)| {
+            let mut own = texts.equals.iter().chain(&texts.starts_with);
+            own.any(|text| !text.is_empty())
+                && cell(*position).is_some_and(|cell| {
+                    !cell.is_empty()
+                        && (texts.equals.contains(&cell)
+                            || texts.starts_with.iter().any(|text| cell.starts_with(text)))
+                })
+        })
+    }
+
     /// The positions of the columns that say which rows these are.
     pub(super) fn positions(&self) -> impl Iterator<Item = usize> {
         self.columns.iter().map(|(position, _)| *position)
