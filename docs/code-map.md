@@ -37,7 +37,7 @@ The modules of the bindings themselves:
 | `python/iresiphi/__init__.py` | The package's functions and handles over the Rust core |
 | `python/iresiphi/authoring.py` | Writing a recipe as records, lookups and expressions |
 | `python/iresiphi/build.py` | Builders for plain recipe declarations |
-| `python/iresiphi/files.py` | Naming the file each source is read from |
+| `python/iresiphi/files.py` | Naming the file each source is read from, and the type of the places on a page that evidence gives |
 | `python/iresiphi/errors.py` | The exceptions, each carrying the Rust diagnostic |
 | `python/iresiphi/_native.pyi` | Types of the compiled module |
 | `bindings/node/src/authoring.ts`, `files.ts` | The same as `authoring.py` and `files.py`, in TypeScript |

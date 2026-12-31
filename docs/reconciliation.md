@@ -102,7 +102,7 @@ For NDJSON, CSV, XLSX, and SQLite sources, `projection.array` is omitted and eac
 
 A saved `.iresiphi` document holds zero file paths, data, or secrets. At run time you pass two separate JSON documents.
 
-- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `ndjson`, `csv`, `xlsx`, or `sqlite` in the supported preview; `parquet`, `arrow`, `postgres`, and `snowflake` experimentally), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
+- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `ndjson`, `csv`, `xlsx`, or `sqlite` in the supported preview; `pdf`, `parquet`, `arrow`, `postgres`, and `snowflake` experimentally), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
 - `policy.json` restricts file access through `allowed_read_roots` and `allowed_output_roots`, selects `evidence` level (`"problems"` by default, `"full"`, or `"full_compact"`), and configures resource `limits`.
 
 ### Value mappings, multi-hop keys, and validity windows

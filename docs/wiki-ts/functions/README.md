@@ -317,7 +317,9 @@ const dbInfo = await rsp.inspect(rsp.sqlite('sales.sqlite'));
 ### `pdf`
 
 ```ts
-rsp.pdf(path: string, options: {mode: 'words'; ocr: 'never'; fieldBboxes?: boolean}): Binding
+type PdfOptions = {mode: 'words'; ocr: 'never'; fieldBboxes?: boolean};
+
+rsp.pdf(path: string, options: PdfOptions): Binding
 ```
 
 *(Experimental)* Reads the words of a PDF file. Each word is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how words are put together and what is refused.

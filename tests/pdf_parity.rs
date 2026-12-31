@@ -64,24 +64,17 @@ fn words() -> Recipe {
     }))
 }
 
-/// What a run says of `file`, when `setting` replaces that of the binding of the words.
-fn read(file: &Path, setting: Option<(&str, Option<Json>)>) -> RunReport {
-    let mut words_binding = binding(file);
-    match setting {
-        Some((key, Some(value))) => drop(words_binding.settings.insert(key.into(), value)),
-        Some((key, None)) => drop(words_binding.settings.remove(key)),
-        None => {}
-    }
-    let bindings = Bindings::from([
-        ("words".into(), words_binding),
-        ("others".into(), binding(file)),
-    ]);
+/// What a run says of `file`, with the binding of the words as `change` leaves it.
+fn read(file: &Path, change: impl FnOnce(&mut Binding)) -> RunReport {
+    let mut words = binding(file);
+    change(&mut words);
+    let bindings = Bindings::from([("words".into(), words), ("others".into(), binding(file))]);
     let policy = Policy {
         allowed_read_roots: vec![file.parent().unwrap().into()],
         evidence: Evidence::Full,
         ..Policy::default()
     };
-    run(&words(), &bindings, &policy)
+    run(&self::words(), &bindings, &policy)
 }
 
 /// The parts of evidence that do not depend on where the file is.
@@ -103,8 +96,11 @@ fn failure(report: &RunReport) -> Json {
 }
 
 fn parity(file: &Path) -> Json {
-    let report = read(file, None);
-    let without = read(file, Some(("field_bboxes", Some(json!(false)))));
+    let report = read(file, |_| {});
+    let set = |name: &'static str, value: Json| {
+        move |binding: &mut Binding| drop(binding.settings.insert(name.into(), value))
+    };
+    let without = read(file, set("field_bboxes", json!(false)));
     assert_eq!(report.tables, without.tables);
     assert!(without.evidence[0].get("field_locations").is_none());
     let cut_off = tempfile::tempdir().unwrap();
@@ -126,9 +122,9 @@ fn parity(file: &Path) -> Json {
         "diagnostics": diagnostics.collect::<Vec<_>>(),
         "cut_off_at": CUT_OFF_AT,
         "errors": {
-            "ocr_auto": failure(&read(file, Some(("ocr", Some(json!("auto")))))),
-            "ocr_left_out": failure(&read(file, Some(("ocr", None)))),
-            "cut_off": failure(&read(&cut_off_file, None)),
+            "ocr_auto": failure(&read(file, set("ocr", json!("auto")))),
+            "ocr_left_out": failure(&read(file, |binding| drop(binding.settings.remove("ocr")))),
+            "cut_off": failure(&read(&cut_off_file, |_| {})),
         },
     })
 }

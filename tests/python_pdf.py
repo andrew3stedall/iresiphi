@@ -7,7 +7,6 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-import iresiphi
 import iresiphi as rsp
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
@@ -20,9 +19,9 @@ def words(**settings):
     return rsp.pdf(PDF, **{'mode': 'words', 'ocr': 'never', **settings})
 
 
-def run(binding, others=None):
+def run(binding):
     recipe = rsp.Recipe(GOLDEN['canonical_json'])
-    return rsp.run(recipe, {'words': binding, 'others': others or words()}, rsp.policy(evidence='full'))
+    return rsp.run(recipe, {'words': binding, 'others': words()}, rsp.policy(evidence='full'))
 
 
 def plain(row):
@@ -72,7 +71,7 @@ class Pdf(unittest.TestCase):
             self.assertFalse(any('field_locations' in record for record in result.evidence()))
 
     def failure(self, binding):
-        with self.assertRaises(iresiphi.IresiphiError) as raised:
+        with self.assertRaises(rsp.IresiphiError) as raised:
             run(binding)
         return {name: raised.exception.record[name] for name in ('code', 'phase', 'message', 'remediation')}
 
