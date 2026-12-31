@@ -3,8 +3,7 @@
 use super::super::super::pdf_settings::{PdfColumn, PdfSettings};
 use super::document::{Document, Seen};
 use super::records::{number, records_of, region, value};
-use crate::adapters::PageContent;
-use crate::adapters::check_cancel;
+use crate::adapters::{PageContent, PageGroup, check_cancel};
 use crate::columns::PageUnits;
 use crate::model::{Limits, Result};
 use bytes::Bytes;
@@ -45,34 +44,25 @@ pub(in super::super::super) fn look(
 }
 
 impl Look<'_> {
-    /// The number of the page, from 1.
-    pub(in super::super::super) fn number(&self) -> usize {
-        self.page + 1
-    }
-
-    /// The width and height of its visible area in points.
-    pub(in super::super::super) fn size(&self) -> [String; 2] {
-        self.seen
-            .frame
-            .size()
-            .map(|side| PageUnits::Points.text(side))
-    }
-
-    pub(in super::super::super) fn rotation(&self) -> u16 {
-        self.seen.frame.rotation.degrees()
-    }
-
-    pub(in super::super::super) fn content(&self) -> PageContent {
-        match (self.seen.words.is_empty(), self.seen.has_images) {
-            (false, false) => PageContent::NativeText,
-            (false, true) => PageContent::NativeTextAndImages,
-            (true, true) => PageContent::OnlyImages,
-            (true, false) => PageContent::Neither,
+    /// What the page is, as a group of its own.
+    pub(in super::super::super) fn group(&self) -> PageGroup {
+        let Seen { frame, .. } = &self.seen;
+        let [width_pt, height_pt] = frame.size().map(|side| PageUnits::Points.text(side));
+        PageGroup {
+            file: self.file + 1,
+            first: self.page + 1,
+            last: self.page + 1,
+            width_pt,
+            height_pt,
+            rotation: frame.rotation.degrees(),
+            content: match (self.seen.words.is_empty(), self.seen.has_images) {
+                (false, false) => PageContent::NativeText,
+                (false, true) => PageContent::NativeTextAndImages,
+                (true, true) => PageContent::OnlyImages,
+                (true, false) => PageContent::Neither,
+            },
+            invisible_text: self.seen.has_invisible_text,
         }
-    }
-
-    pub(in super::super::super) fn has_invisible_text(&self) -> bool {
-        self.seen.has_invisible_text
     }
 
     /// Give each record with its number on the page, and what `columns` have of it.

@@ -156,6 +156,8 @@ fn a_page_says_whether_it_has_images() {
     assert_eq!(kinds(with(&text, image())), kind("native_text", false));
     let beside = "q 10 0 0 10 700 0 cm /X Do Q";
     assert_eq!(kinds(with(beside, image())), kind("neither", false));
+    let flat = "q 0 0 0 0 9 9 cm /X Do Q q 90 0 0 0 9 9 cm /X Do Q";
+    assert_eq!(kinds(with(flat, image())), kind("neither", false));
     // What it shows does not matter, so it is never unpacked.
     let damaged = stream(&format!("{IMAGE}/Filter/DCTDecode"), "no image");
     assert_eq!(kinds(with(DRAWN, damaged)), kind("only_images", false));

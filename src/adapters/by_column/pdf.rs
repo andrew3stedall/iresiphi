@@ -3,8 +3,9 @@
 //! the words, lines or blocks that a source reads of them.
 //!
 //! `containers.rs` checks a file before it is opened, and `contents.rs` that it has all its pages.
-//! `weigh.rs` checks a page before it is drawn, with `reach.rs` for the fonts and colors that it can
-//! use. These unpack streams with `unpacked.rs`.
+//! `effort.rs` says how much of a damaged file is read for that. `weigh.rs` checks a page before it
+//! is drawn, with `reach.rs` for the fonts and colors that it can use, and `images.rs` for those in
+//! its content. These unpack streams with `unpacked.rs`.
 //! `frame.rs` says where a page shows its content, `glyphs.rs` goes through the drawing of a page,
 //! `fonts.rs` says how tall its text is, and `words.rs` puts the glyphs together. `look.rs` goes
 //! through a file for `inspect` in place of a run.
@@ -14,9 +15,11 @@
 mod containers;
 mod contents;
 mod document;
+mod effort;
 mod fonts;
 mod frame;
 mod glyphs;
+mod images;
 mod look;
 mod reach;
 mod records;

@@ -26,7 +26,8 @@ pub struct PdfPages {
     /// How many have text that is not to be seen, such as what a scanner recognized. It is not
     /// read.
     pub invisible_text: usize,
-    /// The pages in order, with those that follow each other and are alike as one.
+    /// The first 10,000 groups of pages in order: those that follow each other and are alike are
+    /// one.
     pub groups: Vec<PageGroup>,
 }
 
@@ -44,6 +45,18 @@ pub struct PageGroup {
     pub rotation: u16,
     pub content: PageContent,
     pub invisible_text: bool,
+}
+
+impl PageGroup {
+    /// Whether `next` starts right after this in the same file, and is alike.
+    fn goes_on_with(&self, next: &Self) -> bool {
+        let same = Self {
+            first: next.first,
+            last: next.last,
+            ..self.clone()
+        };
+        same == *next && self.last + 1 == next.first
+    }
 }
 
 /// So that a small file of many pages that all differ does not give a report of any size.
@@ -97,15 +110,7 @@ impl Pages {
             self.unread.add(PLACES, place);
         }
         if let Some(last) = found.groups.last_mut().filter(|_| self.unlisted.count == 0) {
-            let next = PageGroup {
-                first: last.first,
-                ..page.clone()
-            };
-            let same = PageGroup {
-                last: page.last,
-                ..last.clone()
-            };
-            if next == same && last.last + 1 == page.first {
+            if last.goes_on_with(&page) {
                 last.last = page.last;
                 return;
             }

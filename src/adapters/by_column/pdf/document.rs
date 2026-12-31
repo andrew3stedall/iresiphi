@@ -1,5 +1,6 @@
 //! An open PDF, whose pages can be read in any order and on any thread: the words on each, which
-//! are the same for every source that reads the file.
+//! are the same for every source that reads the file, and whether it has images or text that is
+//! not to be seen.
 use super::super::super::check_cancel;
 use super::containers::{self, encrypted, has_room_for, not_a_pdf};
 use super::fonts::Fonts;

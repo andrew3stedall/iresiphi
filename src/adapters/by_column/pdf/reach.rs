@@ -3,13 +3,13 @@
 //! for as long as it draws, and the fonts for some pages more. What several of these have in common
 //! it often unpacks again for each, so that counts each time here too.
 use super::super::super::check_cancel;
-use super::unpacked::{Room, measure, within};
+use super::unpacked::{Room, measure, unpack, within};
 use crate::model::Result;
 use hayro_interpret::CacheKey;
 use hayro_syntax::object::dict::keys::{
     BITS_PER_COMPONENT, BITS_PER_COORDINATE, BITS_PER_FLAG, BITS_PER_SAMPLE, COLORSPACE, DECODE,
     ENCODING, FONT_FILE, FONT_FILE2, FONT_FILE3, FORM, FUNCTION, FUNCTION_TYPE, FUNCTIONS,
-    ICC_BASED, RESOURCES, SHADING, SHADING_TYPE, SMASK, SUBTYPE, TO_UNICODE, TR, TR2, USE_CMAP,
+    ICC_BASED, RESOURCES, SHADING_TYPE, SUBTYPE, TO_UNICODE, TR, TR2, USE_CMAP, W, W2, WIDTHS,
 };
 use hayro_syntax::object::{
     Array, Dict, MaybeRef, Name, ObjRef, Object, ObjectIdentifier, Stream, dict_or_stream,
@@ -18,24 +18,38 @@ use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
 use std::collections::{HashMap, HashSet};
 
-/// About the bytes of an object that has others in it.
+/// About the bytes of an object that has others in it, and for each byte that it has in the file.
+/// Those of a list can be very short, and most of a dictionary is names that are not kept.
 const PER_OBJECT: usize = 64;
+const PER_BYTE: usize = 2;
+const PER_LISTED_BYTE: usize = 8;
+/// How many bytes of an object the library can go over in the time in which one is unpacked.
+const GONE_OVER: usize = 4;
+/// About the bytes for each width in the list of a font, which can be a single digit. The
+/// library keeps them once to draw text, and once more to say how tall it is.
+const PER_WIDTH: usize = 56;
 /// And of a function, which the library makes again for each other one that has it.
 const PER_FUNCTION: usize = 1024;
 /// How many functions can be inside of each other. The library makes none that are deeper.
-const DEEPEST: usize = 32;
-/// How many bytes a table of codes takes for each that it unpacks to, and a function that is a
-/// program. Both have very short entries.
-const PER_CODE: usize = 12;
-const PER_STEP: usize = 32;
+const DEEPEST_FUNCTION: usize = 32;
+/// How many bytes a function takes that is a program, for each that it unpacks to.
+const PER_PROGRAM_BYTE: usize = 32;
+/// And a table of codes, for each code or text in it.
+const PER_CODE: usize = 56;
 /// How often a table of codes is read that names itself as the one it goes on from.
 const LONGEST_CHAIN: usize = 16;
-/// About the bytes for one more point of a mesh, and for each color that it has.
-const PER_POINT: usize = 512;
+/// About the bytes for one more point of a mesh that has a triangle for each, for one in rows,
+/// which is in two, and for a patch.
+const PER_POINT: usize = 216;
+const PER_POINT_IN_ROWS: usize = 480;
+const PER_PATCH: usize = 576;
+/// And for each color that one of those has, when there are more than fit in it.
 const PER_COLOR: usize = 48;
+const COLORS: usize = 4;
 
-/// The sizes of the streams that a thread has measured, which many pages can share.
-pub(super) type Sizes = HashMap<ObjectIdentifier, usize>;
+/// What the streams that a thread has measured take, which many pages can share, and whether
+/// that is as a table of codes.
+pub(super) type Sizes = HashMap<(ObjectIdentifier, bool), usize>;
 
 /// Goes through all that a page can use, however it is reached.
 pub(super) struct Reach<'a, 'c> {
@@ -57,9 +71,31 @@ pub(super) struct Reach<'a, 'c> {
     shared: HashSet<ObjectIdentifier>,
     /// What a function takes, as deep inside of others as it is.
     functions: HashMap<(ObjRef, usize), usize>,
-    /// What it takes to use a shading or a state once more.
-    shadings: HashMap<u128, usize>,
-    states: HashMap<u128, usize>,
+    no_functions: HashSet<ObjRef>,
+    /// How many widths a list has that others name.
+    widths: HashMap<ObjRef, usize>,
+}
+
+/// What something in the resources is used for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Usage {
+    /// A font is found without going over what is in it.
+    Font,
+    /// A color space, a pattern or a shading, which the library reads once.
+    Color,
+    /// A form, or an image, whose colors are read each time.
+    Drawn,
+    /// A graphics state, of which all is read each time, with its functions and the form of its
+    /// mask.
+    State,
+}
+
+/// What something takes so far, and what is still to be gone through of it.
+struct Taken<'a> {
+    bytes: usize,
+    /// Whether each is a table of codes.
+    left: Vec<(Object<'a>, bool)>,
+    seen: HashSet<ObjRef>,
 }
 
 impl<'a, 'c> Reach<'a, 'c> {
@@ -78,8 +114,8 @@ impl<'a, 'c> Reach<'a, 'c> {
             drawn_seen: HashSet::new(),
             shared: HashSet::new(),
             functions: HashMap::new(),
-            shadings: HashMap::new(),
-            states: HashMap::new(),
+            no_functions: HashSet::new(),
+            widths: HashMap::new(),
         }
     }
 
@@ -143,53 +179,61 @@ impl<'a, 'c> Reach<'a, 'c> {
         }
     }
 
-    /// What it takes to fill with the shading `object` once more, which the library reads again.
-    pub(super) fn shading(&mut self, object: Object<'a>) -> Result<usize> {
-        let object = match &object {
-            Object::Dict(pattern) => match pattern.get::<Object<'a>>(SHADING) {
-                Some(shading) => shading,
-                None => object,
-            },
-            // A pattern that is drawn like a page is only unpacked when it is needed.
-            Object::Stream(stream) if !stream.dict().contains_key(SHADING_TYPE) => return Ok(0),
-            _ => object,
+    /// What it takes to use an object once more that the library knows. It goes over it again to
+    /// see that, and over what it has right in it.
+    pub(super) fn again(&mut self, object: &Object<'a>, usage: Usage) -> Result<usize> {
+        let depth = match usage {
+            Usage::Font => 0,
+            Usage::Color | Usage::Drawn => 2,
+            // With the resources of the form of its mask.
+            Usage::State => 4,
         };
-        let key = object.cache_key();
-        if let Some(bytes) = self.shadings.get(&key) {
-            return Ok(*bytes);
-        }
-        let bytes = self.takes(object)?;
-        self.shadings.insert(key, bytes);
-        Ok(bytes)
+        let known = self.length(object, depth)? / GONE_OVER;
+        let Some((dict, _)) = dict_or_stream(object) else {
+            return Ok(known);
+        };
+        let read = match usage {
+            Usage::Font | Usage::Color => 0,
+            Usage::Drawn if dict.get::<Name<'_>>(SUBTYPE).as_deref() == Some(FORM) => 0,
+            Usage::Drawn => {
+                let colors = dict.get::<Object<'a>>(COLORSPACE);
+                colors.map_or(Ok(0), |colors| self.takes(colors))?
+            }
+            Usage::State => {
+                // Each of the two is looked at for both.
+                let times = 1 + usize::from(dict.contains_key(TR) && dict.contains_key(TR2));
+                self.takes(object.clone())?.saturating_mul(times)
+            }
+        };
+        Ok(known.saturating_add(read))
     }
 
-    /// What it takes to set a graphics state once more, without the form of its mask. The library
-    /// reads its functions again.
-    pub(super) fn state(&mut self, state: &Dict<'a>) -> Result<usize> {
-        let key = state.cache_key();
-        if let Some(bytes) = self.states.get(&key) {
-            return Ok(*bytes);
-        }
-        let mask = state.get::<Dict<'a>>(SMASK);
-        let named = [
-            state.get_raw::<Object<'a>>(TR),
-            state.get_raw(TR2),
-            mask.and_then(|mask| mask.get_raw(TR)),
-        ];
-        let mut bytes = 0usize;
-        for named in named.into_iter().flatten() {
-            // Each of the first two is looked at for both, and one can have four functions.
-            let functions = match resolved(self.xref, named) {
-                Some(Object::Array(four)) => four.raw_iter().take(4).collect(),
-                Some(one) => vec![MaybeRef::NotRef(one)],
-                None => Vec::new(),
+    /// How many bytes `object` has in the file, with those of the objects that it names, as deep
+    /// as `depth`. A stream counts without its data.
+    fn length(&self, object: &Object<'a>, depth: usize) -> Result<usize> {
+        let mut length = own_length(object);
+        self.add_named(object, depth, &mut length)?;
+        Ok(length)
+    }
+
+    fn add_named(&self, object: &Object<'a>, depth: usize, length: &mut usize) -> Result<()> {
+        let Some((dict, _)) = dict_or_stream(object).filter(|_| depth > 0) else {
+            return Ok(());
+        };
+        check_cancel(self.room.cancel)?;
+        for (_, value) in dict.entries().filter(|(key, _)| !leads_away(key)) {
+            let is_direct = matches!(value, MaybeRef::NotRef(_));
+            let Some(object) = resolved(self.xref, value) else {
+                continue;
             };
-            for function in functions {
-                bytes = bytes.saturating_add(self.function(function, 0)?.saturating_mul(2));
+            if !is_direct {
+                // There can be very many of these too, and each has to be found.
+                *length = length.saturating_add(PER_OBJECT + own_length(&object));
+                within(*length <= self.room.most)?;
             }
+            self.add_named(&object, depth - 1, length)?;
         }
-        self.states.insert(key, bytes);
-        Ok(bytes)
+        Ok(())
     }
 
     fn spend(&mut self, bytes: usize) -> Result<()> {
@@ -221,87 +265,127 @@ impl<'a, 'c> Reach<'a, 'c> {
     /// What the library takes for a font, a color space or something like it, with all that is in
     /// it. What it has in common with others is added to the page instead.
     fn takes(&mut self, object: Object<'a>) -> Result<usize> {
-        let mut bytes = 0usize;
-        let mut seen = HashSet::new();
-        // With how much a stream takes for each byte.
-        let mut left = vec![(object, 1)];
+        let mut taken = Taken {
+            bytes: in_file(&object),
+            left: vec![(object, false)],
+            seen: HashSet::new(),
+        };
         let mut is_first = true;
-        while let Some((object, scale)) = left.pop() {
+        while let Some((object, is_codes)) = taken.left.pop() {
             check_cancel(self.room.cancel)?;
             let is_first = std::mem::take(&mut is_first);
-            bytes = bytes.saturating_add(PER_OBJECT);
-            let mut next = Vec::new();
-            match &object {
-                Object::Array(array) => {
-                    let mut values: Vec<_> = array.raw_iter().collect();
-                    if let Some(MaybeRef::NotRef(Object::Name(name))) = values.first()
-                        && &**name == ICC_BASED
-                        && values.len() > 1
-                    {
-                        self.shared(values.remove(1))?;
+            taken.bytes = taken.bytes.saturating_add(PER_OBJECT);
+            if let Object::Array(array) = &object {
+                let mut has_profile = false;
+                for (at, value) in array.raw_iter().enumerate() {
+                    if at == 1 && has_profile {
+                        self.shared(value)?;
+                        continue;
                     }
-                    next.extend(values.into_iter().map(|value| (value, 1)));
+                    has_profile |= at == 0
+                        && matches!(&value, MaybeRef::NotRef(Object::Name(name)) if &**name == ICC_BASED);
+                    self.part(value, false, &mut taken)?;
                 }
-                object => {
-                    let Some((dict, stream)) = dict_or_stream(object) else {
-                        continue;
-                    };
-                    if !is_first && is_font(dict) {
-                        self.add(MaybeRef::NotRef(object.clone()));
-                        continue;
+                continue;
+            }
+            let Some((dict, stream)) = dict_or_stream(&object) else {
+                continue;
+            };
+            if !is_first && is_font(dict) {
+                self.add(MaybeRef::NotRef(object.clone()));
+                continue;
+            }
+            if is_first && is_font(dict) {
+                self.fonts.push(dict.clone());
+            }
+            if let Some(stream) = stream {
+                let own = match is_codes {
+                    true => self.codes(stream)?,
+                    false => self.stream(stream)?,
+                };
+                let own = own.saturating_add(mesh(dict, own));
+                let times = match dict.contains_key(USE_CMAP) {
+                    true => LONGEST_CHAIN,
+                    false => 1,
+                };
+                taken.bytes = taken.bytes.saturating_add(own.saturating_mul(times));
+            }
+            for (key, value) in dict.entries() {
+                match &*key {
+                    key if leads_away(key) => {}
+                    RESOURCES => self.add_resources(value),
+                    FONT_FILE | FONT_FILE2 | FONT_FILE3 => self.shared(value)?,
+                    W | W2 | WIDTHS => {
+                        let widths = self.widths(value)?.saturating_mul(PER_WIDTH);
+                        taken.bytes = taken.bytes.saturating_add(widths);
                     }
-                    if is_first && is_font(dict) {
-                        self.fonts.push(dict.clone());
-                    }
-                    if let Some(stream) = stream {
-                        let own = self.stream(stream)?;
-                        let own = own.saturating_add(mesh(dict, own)).saturating_mul(scale);
-                        let times = if dict.contains_key(USE_CMAP) {
-                            LONGEST_CHAIN
-                        } else {
-                            1
-                        };
-                        let own = own.saturating_mul(times);
-                        bytes = bytes.saturating_add(own);
-                    }
-                    for (key, value) in dict.entries() {
-                        match &*key {
-                            // These lead to other pages, or to what is not drawn.
-                            b"Parent" | b"P" | b"Metadata" | b"Properties" | b"OC" | b"AF"
-                            | b"PieceInfo" => {}
-                            RESOURCES => self.add_resources(value),
-                            FONT_FILE | FONT_FILE2 | FONT_FILE3 => self.shared(value)?,
-                            TO_UNICODE | ENCODING | USE_CMAP => {
-                                next.push((value, PER_CODE));
-                            }
-                            _ => next.push((value, 1)),
-                        }
+                    key => {
+                        let is_codes = matches!(key, TO_UNICODE | ENCODING | USE_CMAP);
+                        self.part(value, is_codes, &mut taken)?;
                     }
                 }
             }
-            for (value, scale) in next {
-                // A function counts each time, and all others once.
-                if self.is_function(&value) {
-                    bytes = bytes.saturating_add(self.function(value, 0)?);
-                    continue;
-                }
-                if let MaybeRef::Ref(id) = &value
-                    && !seen.insert(*id)
-                {
-                    continue;
-                }
-                if let Some(object) = resolved(self.xref, value)
-                    && matches!(
-                        object,
-                        Object::Array(_) | Object::Dict(_) | Object::Stream(_)
-                    )
-                {
-                    left.push((object, scale));
-                }
-            }
-            within(bytes <= self.room.most)?;
+            within(taken.bytes <= self.room.most)?;
         }
-        Ok(bytes)
+        Ok(taken.bytes)
+    }
+
+    /// Add what is in something else: a function each time, and all others once.
+    fn part(
+        &mut self,
+        value: MaybeRef<Object<'a>>,
+        is_codes: bool,
+        taken: &mut Taken<'a>,
+    ) -> Result<()> {
+        let mut more = 0;
+        let is_named = matches!(value, MaybeRef::Ref(_));
+        if self.is_function(&value) {
+            more = self.function(value, 0)?;
+        } else if let MaybeRef::Ref(id) = &value
+            && !taken.seen.insert(*id)
+        {
+            return Ok(());
+        } else if let Some(object) = resolved(self.xref, value)
+            && matches!(
+                object,
+                Object::Array(_) | Object::Dict(_) | Object::Stream(_)
+            )
+        {
+            if is_named {
+                more = in_file(&object);
+            }
+            taken.left.push((object, is_codes));
+        }
+        // Those that are left take room here too.
+        taken.bytes = taken.bytes.saturating_add(more);
+        let left = taken.left.len().saturating_mul(PER_OBJECT);
+        within(taken.bytes.saturating_add(left) <= self.room.most)
+    }
+
+    /// How many numbers there can be in the list of the widths of a font, and in those that it
+    /// names, which are read each time.
+    fn widths(&mut self, value: MaybeRef<Object<'a>>) -> Result<usize> {
+        // Nothing but numbers can be so short, and each ends with something else.
+        let ends = |list: &Array<'a>| {
+            let ends = list.data().iter().filter(|byte| !byte.is_ascii_digit());
+            ends.count()
+        };
+        let Some(Object::Array(list)) = resolved(self.xref, value) else {
+            return Ok(0);
+        };
+        let mut count = ends(&list);
+        within(count.saturating_mul(PER_WIDTH) <= self.room.most)?;
+        for part in list.raw_iter() {
+            let MaybeRef::Ref(id) = part else {
+                continue;
+            };
+            let named = self.widths.entry(id).or_insert_with(|| {
+                let named = self.xref.get::<Array<'a>>(id.into());
+                named.as_ref().map_or(0, ends)
+            });
+            count = count.saturating_add(*named);
+        }
+        Ok(count)
     }
 
     fn shared(&mut self, value: MaybeRef<Object<'a>>) -> Result<()> {
@@ -317,7 +401,7 @@ impl<'a, 'c> Reach<'a, 'c> {
     /// How many bytes `stream` unpacks to. What is damaged is left out by the library, up to where
     /// the damage is.
     fn stream(&mut self, stream: &Stream<'a>) -> Result<usize> {
-        let id = stream.obj_id();
+        let id = (stream.obj_id(), false);
         if let Some(bytes) = self.sizes.get(&id) {
             return Ok(*bytes);
         }
@@ -326,17 +410,39 @@ impl<'a, 'c> Reach<'a, 'c> {
         Ok(bytes)
     }
 
-    fn is_function(&self, value: &MaybeRef<Object<'a>>) -> bool {
+    /// The same for a table of codes, with what the library makes of it.
+    fn codes(&mut self, stream: &Stream<'a>) -> Result<usize> {
+        let id = (stream.obj_id(), true);
+        if let Some(bytes) = self.sizes.get(&id) {
+            return Ok(*bytes);
+        }
+        let data = unpack(stream.dict(), &stream.raw_data(), self.room)?.data;
+        // Each code, and what it stands for, starts with one of these.
+        let codes = data
+            .iter()
+            .filter(|byte| matches!(byte, b'<' | b'(' | b'['));
+        let bytes = codes.count().saturating_mul(PER_CODE);
+        let bytes = bytes.saturating_add(data.len());
+        self.sizes.insert(id, bytes);
+        Ok(bytes)
+    }
+
+    fn is_function(&mut self, value: &MaybeRef<Object<'a>>) -> bool {
         let is_one = |object: &Object<'a>| {
             dict_or_stream(object).is_some_and(|(dict, _)| dict.contains_key(FUNCTION_TYPE))
         };
         match value {
             MaybeRef::Ref(id) => {
-                self.functions.contains_key(&(*id, 0))
-                    || self
-                        .xref
-                        .get::<Object<'a>>((*id).into())
-                        .is_some_and(|object| is_one(&object))
+                if self.no_functions.contains(id) {
+                    return false;
+                }
+                let is_known = self.functions.contains_key(&(*id, 0));
+                let object = || self.xref.get::<Object<'a>>((*id).into());
+                let is_one = is_known || object().is_some_and(|object| is_one(&object));
+                if !is_one {
+                    self.no_functions.insert(*id);
+                }
+                is_one
             }
             MaybeRef::NotRef(object) => is_one(object),
         }
@@ -354,7 +460,11 @@ impl<'a, 'c> Reach<'a, 'c> {
         }
         check_cancel(self.room.cancel)?;
         let mut bytes = PER_FUNCTION;
-        let object = resolved(self.xref, value).filter(|_| depth < DEEPEST);
+        let object = resolved(self.xref, value).filter(|_| depth < DEEPEST_FUNCTION);
+        if let Some(object) = &object {
+            let lists = self.length(object, 1)?.saturating_mul(PER_LISTED_BYTE);
+            bytes = bytes.saturating_add(lists);
+        }
         if let Some((dict, stream)) = object.as_ref().and_then(dict_or_stream) {
             let kind = dict.get::<u8>(FUNCTION_TYPE);
             if let Some(stream) = stream {
@@ -362,7 +472,7 @@ impl<'a, 'c> Reach<'a, 'c> {
                 let more = match kind {
                     // Each sample takes four bytes, also when it has one bit.
                     Some(0) => own.saturating_mul(32) / samples_bits(dict),
-                    Some(4) => own.saturating_mul(PER_STEP),
+                    Some(4) => own.saturating_mul(PER_PROGRAM_BYTE),
                     _ => 0,
                 };
                 bytes = bytes.saturating_add(own).saturating_add(more);
@@ -382,6 +492,23 @@ impl<'a, 'c> Reach<'a, 'c> {
     }
 }
 
+/// How many bytes an object has in the file, without what it names and the data of a stream.
+fn own_length(object: &Object<'_>) -> usize {
+    match object {
+        Object::Array(array) => array.data().len(),
+        object => dict_or_stream(object).map_or(0, |(dict, _)| dict.data().len()),
+    }
+}
+
+/// What the library takes for those bytes.
+fn in_file(object: &Object<'_>) -> usize {
+    let each = match object {
+        Object::Array(_) => PER_LISTED_BYTE,
+        _ => PER_BYTE,
+    };
+    own_length(object).saturating_mul(each)
+}
+
 pub(super) fn resolved<'a>(xref: &'a XRef, object: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
     match object {
         MaybeRef::Ref(id) => xref.get(id.into()),
@@ -393,8 +520,8 @@ fn samples_bits(function: &Dict<'_>) -> usize {
     usize::from(function.get::<u8>(BITS_PER_SAMPLE).unwrap_or(1).max(1))
 }
 
-/// What the library takes beside the `bytes` of a mesh for its points. Each is in several
-/// triangles, and can be packed in one byte.
+/// What the library takes beside the `bytes` of a mesh for its points. Each can be packed in
+/// one byte.
 fn mesh(shading: &Dict<'_>, bytes: usize) -> usize {
     let kind = shading.get::<u8>(SHADING_TYPE).unwrap_or(0);
     if !(4..=7).contains(&kind) {
@@ -407,13 +534,26 @@ fn mesh(shading: &Dict<'_>, bytes: usize) -> usize {
         true => 1,
         false => decode.saturating_sub(4) / 2,
     };
-    // A patch has at least so many points and colors of its own, and is as large as one point.
-    let (points, corners) = if kind >= 6 { (8, 2) } else { (1, 1) };
+    // A patch has at least so many points and colors of its own.
+    let (points, corners, takes) = match kind {
+        4 => (1, 1, PER_POINT),
+        5 => (1, 1, PER_POINT_IN_ROWS),
+        _ => (8, 2, PER_PATCH),
+    };
     let each = bits(BITS_PER_FLAG)
         + 2 * points * bits(BITS_PER_COORDINATE)
         + corners * colors * bits(BITS_PER_COMPONENT);
     let count = bytes.saturating_mul(8) / each.max(8);
-    count.saturating_mul(PER_POINT.saturating_add(colors.saturating_mul(PER_COLOR)))
+    let colors = if colors > COLORS { colors } else { 0 };
+    count.saturating_mul(takes.saturating_add(colors.saturating_mul(PER_COLOR)))
+}
+
+/// Whether an entry leads to other pages, or to what is not drawn.
+fn leads_away(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"Parent" | b"P" | b"Metadata" | b"Properties" | b"OC" | b"AF" | b"PieceInfo"
+    )
 }
 
 fn is_font(dict: &Dict<'_>) -> bool {

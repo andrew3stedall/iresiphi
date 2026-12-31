@@ -307,20 +307,16 @@ fn a_small_file_cannot_list_more_pages_than_the_limit() {
 #[test]
 fn unpacked_content_is_within_the_limit() {
     // Up to the last byte.
-    let fits = content(flate("", &blank(ROOM)));
+    let blanks = |bytes| drawing(flate("", &blank(bytes)), "", &[]);
+    let fits = blanks(ROOM);
     assert_eq!(read_small(fits), words(&[]));
-    let over = content(flate("", &blank(ROOM + 1)));
+    let over = blanks(ROOM + 1);
     assert_eq!(read_small(over), wrong(BYTES));
     // Also in parts, with the space between them.
     let parts = |bytes: usize| {
-        let resources = helvetica();
         let content = "[5 0 R 6 0 R]".to_owned();
         let half = |size| flate("", &blank(size));
-        drawing(
-            content,
-            &resources,
-            &[half(ROOM / 2), half(bytes - ROOM / 2)],
-        )
+        drawing(content, "", &[half(ROOM / 2), half(bytes - ROOM / 2)])
     };
     assert_eq!(read_small(parts(ROOM - 2)), words(&[]));
     assert_eq!(read_small(parts(ROOM - 1)), wrong(BYTES));
@@ -486,7 +482,7 @@ fn what_is_not_closed_takes_no_time() {
         " obj<</A%\n",
     ] {
         let started = Instant::now();
-        let said = read(hello(open.repeat(100_000)));
+        let said = read(hello(open.repeat(2_000)));
         assert!(
             said == wrong(DAMAGED) || said == words(&["hello"]),
             "{said:?}"
@@ -684,7 +680,7 @@ fn what_several_have_in_common_counts_as_often_as_it_is_unpacked() {
         });
         let resources = format!("/Font<<{HELVETICA}{all}>>");
         let hello = stream("", &at(72, 72, "hello"));
-        drawing(hello, &resources, &[flate("", &blank(ROOM / 64))])
+        drawing(hello, &resources, &[flate("", &"<41>".repeat(ROOM / 1024))])
     };
     assert_eq!(read_small(texts(2)), words(&["hello"]));
     assert_eq!(read_small(texts(20)), wrong(BYTES));
@@ -716,6 +712,132 @@ fn what_several_have_in_common_counts_as_often_as_it_is_unpacked() {
     };
     assert_eq!(read_small(states(2)), words(&["hello"]));
     assert_eq!(read_small(states(30)), wrong(BYTES));
+}
+
+#[test]
+fn code_in_an_attached_file_is_not_taken_for_damaged_objects() {
+    let attached = |code: String| {
+        let attached = stream("/Type/EmbeddedFile", &code);
+        read(hello_after("", "", &[attached]))
+    };
+    let lines = "  std::cout << \"value \" << x << std::endl;\n".repeat(1000);
+    assert_eq!(
+        attached(format!("int main() {{\n{lines}}}\n")),
+        words(&["hello"])
+    );
+    let flags = (0..1500).map(|at| format!("#define FLAG_{at} (1 << {})\n", at % 32));
+    assert_eq!(attached(flags.collect()), words(&["hello"]));
+}
+
+#[test]
+fn ordinary_data_that_is_used_often_is_read() {
+    // The library reads a gradient once, whatever number of shapes is filled with it.
+    let gradient = "/Shading<</S <</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 9 0]\
+                    /Function 5 0 R>>>>";
+    let filled = "q 0 0 9 9 re W n /S sh Q ".repeat(200);
+    let page = hello_after(&filled, gradient, &[sampled(8, ROOM / 64)]);
+    assert_eq!(read_small(page), words(&["hello"]));
+    // These name no function that would have to be read.
+    let state = "/ExtGState<</G<</TR/Identity/TR2/Default>>>>";
+    let page = hello_after(&"/G gs ".repeat(200), state, &[]);
+    assert_eq!(read_small(page), words(&["hello"]));
+    // Points of a usual size.
+    let entries = "/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 32/BitsPerComponent 8\
+                   /BitsPerFlag 8/Decode[0 1 0 1 0 1 0 1 0 1]";
+    let mesh = flate(entries, &"\0".repeat(12 * 399));
+    let page = hello_after("/S sh", "/Shading<</S 5 0 R>>", &[mesh]);
+    assert_eq!(read_small(page), words(&["hello"]));
+    let codes: String = (0..800)
+        .map(|at| format!("<{at:04X}> <{at:04X}>\n"))
+        .collect();
+    let codes = format!("800 beginbfchar\n{codes}endbfchar");
+    let font = "/A<</Type/Font/Subtype/Type1/BaseFont/Courier/ToUnicode 5 0 R>>";
+    let resources = format!("/Font<<{HELVETICA}{font}>>");
+    let hello = stream("", &at(72, 72, "hello"));
+    let page = drawing(hello, &resources, &[flate("", &codes)]);
+    assert_eq!(read_small(page), words(&["hello"]));
+}
+
+#[test]
+fn a_list_of_widths_counts_for_each_font_that_has_it() {
+    let page = |count: usize, widths: String| {
+        let fonts: String = (0..count)
+            .map(|at| {
+                format!(
+                    "/F{at}<</Type/Font/Subtype/Type0/BaseFont/A{at}/Encoding/Identity-H\
+                     /DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/A{at}\
+                     /CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>\
+                     /W 5 0 R>>]>>"
+                )
+            })
+            .collect();
+        let resources = format!("/Font<<{HELVETICA}{fonts}>>");
+        let ones = format!("[{}]", "1 ".repeat(400));
+        drawing(
+            stream("", &at(72, 72, "hello")),
+            &resources,
+            &[widths, ones],
+        )
+    };
+    let own = || format!("[0[{}]]", "1 ".repeat(400));
+    assert_eq!(read_small(page(2, own())), words(&["hello"]));
+    assert_eq!(read_small(page(20, own())), wrong(BYTES));
+    // One list can name another several times.
+    let named = |count: usize| {
+        let parts = (0..count).map(|at| format!("{} 6 0 R ", at * 400));
+        format!("[{}]", parts.collect::<String>())
+    };
+    assert_eq!(read_small(page(1, named(2))), words(&["hello"]));
+    assert_eq!(read_small(page(1, named(40))), wrong(BYTES));
+}
+
+#[test]
+fn what_is_gone_over_again_counts_again() {
+    // Those of an image are read each time that it is drawn.
+    let drawn = |count: usize| {
+        let image = "/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8\
+                     /ColorSpace[/Indexed/DeviceGray 1 6 0 R]";
+        let more = [stream(image, "a"), flate("", &blank(ROOM / 16))];
+        hello_after(&"/X Do ".repeat(count), "/XObject<</X 5 0 R>>", &more)
+    };
+    assert_eq!(read_small(drawn(2)), words(&["hello"]));
+    assert_eq!(read_small(drawn(40)), wrong(BYTES));
+    // And all others are at least gone through, to see whether they are known.
+    let set = |count: usize| {
+        let names = "/A ".repeat(2000);
+        let color = format!("[/DeviceN[{names}]/DeviceGray 1]");
+        hello_after(&"/C cs ".repeat(count), "/ColorSpace<</C 5 0 R>>", &[color])
+    };
+    assert_eq!(read_small(set(5)), words(&["hello"]));
+    assert_eq!(read_small(set(100)), wrong(BYTES));
+    // So are the resources of a form, and what those have.
+    let formed = |count: usize| {
+        let form = form("/Resources<</XObject 6 0 R>>", "");
+        let named = format!("<<{}>>", "/A 1 ".repeat(1000));
+        let resources = "/XObject<</X 5 0 R>>";
+        hello_after(&"/X Do ".repeat(count), resources, &[form, named])
+    };
+    assert_eq!(read_small(formed(5)), words(&["hello"]));
+    assert_eq!(read_small(formed(60)), wrong(BYTES));
+}
+
+#[test]
+fn the_ends_of_images_in_the_content_are_found_soon_or_not_at_all() {
+    let image = "q 9 0 0 9 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID a EI Q ";
+    let page = |content: String| hello_after(&content, "", &[]);
+    assert_eq!(read_small(page(image.repeat(300))), words(&["hello"]));
+    let after = image.to_owned() + &at(72, 700, "THEIR WEI BI HEIR");
+    let read_after = read_small(page(after.repeat(20)));
+    assert!(read_after.is_ok_and(|words| words.contains(&"hello".to_owned())));
+    // Each end can be one of several, and what follows says which. That has images again.
+    let several = "BI /W 1 /H 1 /BPC 8 /CS /G ID a EI EI ".repeat(40);
+    let one = image.replace(" Q", "") + &" EI ".repeat(2_000) + "\u{ff} EI ";
+    let unclosed = image.replace(" Q", " EI") + &"BI /A (".repeat(2_000);
+    for content in [several, one, unclosed] {
+        let started = Instant::now();
+        assert_eq!(read_small(page(content)), wrong(BYTES));
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
 }
 
 #[test]

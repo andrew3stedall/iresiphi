@@ -101,16 +101,18 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   finds the records in the pages of the file.
 - For PDF files, `pdf.rs` reads each file once for all sources of the run that read it, and shares
   its pages out over the threads. `pdf/document.rs` opens a file and gives the words of a page, and
-  `pdf/records.rs` makes the words, lines or blocks that one source reads of them. For that,
-  `pdf/containers.rs` checks a file before the library opens it, and `pdf/contents.rs` that it has
-  all its pages. `pdf/weigh.rs` unpacks the content of a page and checks how much the page takes
-  before it is drawn, and `pdf/reach.rs` adds up the fonts, colors and functions that it can use.
-  All three unpack streams with `pdf/unpacked.rs`, which has a limit.
+  whether the page has images or invisible text. `pdf/records.rs` makes the words, lines or blocks
+  that one source reads of them. For that, `pdf/containers.rs` checks a file before the library
+  opens it, `pdf/effort.rs` says how much of a damaged file is read for that, and
+  `pdf/contents.rs` checks that the file has all its pages. `pdf/weigh.rs` unpacks the content of a
+  page and checks how much the page takes before it is drawn. `pdf/reach.rs` adds up the fonts,
+  colors and functions that it can use for that, and `pdf/images.rs` what it takes to find the ends
+  of the images in its content. They unpack streams with `pdf/unpacked.rs`, which has a limit.
   `pdf/frame.rs` says where a page shows its content and turns places into the edges of a record,
-  `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how tall their text is,
-  and `pdf/words.rs` puts them together into words, lines and blocks. `pdf/look.rs` goes through a
-  file for `inspect`, in place of `pdf.rs`. All are compiled only with
-  the `pdf` feature.
+  `pdf/glyphs.rs` takes the glyphs that a page shows, and whether it has images or invisible text,
+  `pdf/fonts.rs` says how tall the text is, and `pdf/words.rs` puts the glyphs together into words,
+  lines and blocks. `pdf/look.rs` goes through a file for `inspect`, in place of `pdf.rs`. All are
+  compiled only with the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
@@ -265,7 +267,7 @@ the finished directory into place in one step.
 | `names.rs` | `names!`, which declares an enum with the word each value is written as |
 | `pipeline.rs` | A run that is prepared now and started later |
 | `adapters/bindings.rs`, `schemas.rs` | What a binding says, and comparing a file's columns with the recipe |
-| `adapters/contents.rs`, `contents_table.rs`, `contents_pages.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and what the pages of a PDF are, and trying every type and format on a column |
+| `adapters/contents.rs`, `contents_table.rs`, `contents_pages.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each table, collecting what the pages of a PDF are, and trying every type and format on a column |
 | `adapters/cloud_auth.rs`, `cloud_store.rs` | Remote allowlists, credentials, ordered prefix expansion, and bounded cloud object reads |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_place.rs`, `xlsx_values.rs` | Checking a workbook, its settings, which cells it reads, and their values |
@@ -320,8 +322,9 @@ may write other bytes. The comment at its top says how to see a difference and h
 result.
 `tests/pdf.rs`, `tests/pdf_files.rs`, for several files and several sources of one file,
 `tests/pdf_hostile.rs`, for files that are damaged, encrypted or made to take too much,
-`tests/pdf_inspect.rs`, for what `inspect` says of a file, `tests/pdf_modes.rs`, for lines and blocks, and `tests/pdf_pages.rs`, for the places on turned and
-cropped pages, need the `pdf` feature. They make their files with `tests/support/pdf.rs` and
+`tests/pdf_inspect.rs`, for what `inspect` says of a file, `tests/pdf_modes.rs`, for lines and
+blocks, and `tests/pdf_pages.rs`, for the places on turned and cropped pages, need the `pdf`
+feature. They make their files with `tests/support/pdf.rs` and
 `tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
 says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf` and `pdf_inspect.pdf`, which
 `tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.

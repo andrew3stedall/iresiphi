@@ -153,17 +153,18 @@ A small PDF can unpack to any size, and one that is made to do harm does. These 
 | Limit | Default | What it bounds |
 | --- | --- | --- |
 | `pdf_pages` | 100,000 | The pages of one file |
-| `pdf_stream_bytes` | 256 MiB | What the tables of one file unpack to, with 64 bytes for each object they list and 32 for each that is packed with others. And by itself, for each page: its content, each form each time that it is drawn, with 1 KiB more, the fonts and other data that it can use, 256 bytes for each use of a font, color, image or pattern, and what is kept while it is drawn, such as the points of a long path. Data that takes more memory once it is read counts as that, and data that is read several times counts each time |
+| `pdf_stream_bytes` | 256 MiB | What the tables of one file unpack to, with 64 bytes for each object they list and 32 for each that is packed with others. And by itself, for each page: its content, each form each time that it is drawn, with 1 KiB more, the fonts and other data that it can use, at least 256 bytes for each use of a font, color, image, form, pattern, shading or graphics state, and what is kept while it is drawn, such as the points of a long path. Data that takes more memory once it is read counts as that, and data that is read several times counts each time. So does the search for the ends of images that are in the content itself |
 | `pdf_tokens` | 250,000 | The bytes of text that one page shows, as its content has them. Many fonts take two for each letter. Text that also cuts out a shape counts 16 times |
 
 Images are not unpacked, so a large scan counts only toward `file_bytes`. Pages are read on several threads, and each has its own page, so the memory of a run can be several times `pdf_stream_bytes`. A run stops soon after it is cancelled: before the next file, page or packed object.
 
 The limits do not cover everything:
 
-- A file that is damaged in very many places, each of which looks like the start of an object without an end, fails with `INVALID_PDF`, even if other programs open it.
+- A file with very many places that look like the start of an object without an end fails with `INVALID_PDF`, even if other programs open it. A large program that is attached without compression can have such places.
 - A file whose table of objects is lost, and that has an encrypted PDF attached to it without compression, can be refused as encrypted.
 - A file with very many streams that have no end takes time that grows with the square of its size. `file_bytes` bounds it, and the run can be cancelled.
 - Text that cuts out a shape counts the same whatever its font is. A font with extremely complex letters takes more.
+- The limits are for each page. Many pages that share one large content take time for each of them.
 - One part of a page is always drawn to its end before a cancelled run stops.
 
 For files that you do not trust, run Iresiphi in a process that the system limits, as the [preview guide](preview.md#resource-profile) says.

@@ -1,4 +1,5 @@
-//! Go through the drawing of a page, and take the glyphs that it shows with their places.
+//! Go through the drawing of a page, and take the glyphs that it shows with their places. Says also
+//! whether it has images, and text that is not to be seen.
 use super::super::super::check_cancel;
 use super::fonts::Fonts;
 use super::frame::{Frame, snap, snap_point};
@@ -38,11 +39,12 @@ pub(super) struct Drawing {
     /// Its glyphs in the order they are drawn.
     pub(super) glyphs: Vec<Glyph>,
     pub(super) has_images: bool,
-    /// Whether it has text that is not to be seen, which is in no other way read.
+    /// Whether it has text that is not to be seen, of which nothing else is kept.
     pub(super) has_invisible_text: bool,
 }
 
-/// Draw a page with this `content`, and leave out what is beside its visible area. The page itself would unpack its content again, and keep it.
+/// Draw a page with this `content`, and leave out what is beside its visible area. The page itself
+/// would unpack its content again, and keep it.
 pub(super) fn of_page<'a>(
     page: &Page<'a>,
     content: &[u8],
@@ -214,13 +216,18 @@ impl<'a> Device<'a> for Shown<'_, 'a> {
     ) {
     }
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        if self.error.is_none() {
+            self.error = check_cancel(self.cancel).err();
+        }
         if self.drawing.has_images {
             return;
         }
         // It is drawn with one unit for each of its points, which it says without being unpacked.
         let whole = Rect::new(0.0, 0.0, image.width().into(), image.height().into());
         let place = props.transform.transform_rect_bbox(whole);
-        self.drawing.has_images = place.is_finite() && self.shows(place);
+        // One that is made flat covers nothing.
+        let is_flat = props.transform.determinant() == 0.0;
+        self.drawing.has_images = place.is_finite() && !is_flat && self.shows(place);
     }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}

@@ -4,21 +4,22 @@
 //! said here too.
 use super::super::super::budgets::limit;
 use super::super::super::check_cancel;
+use super::images;
 use super::invalid;
-use super::reach::{Reach, Sizes, resolved};
-use super::unpacked::{Room, Unpacked, measure, unpack, within};
+use super::reach::{Reach, Sizes, Usage, resolved};
+use super::unpacked::{Room, Unpacked, unpack, within};
 use crate::model::Result;
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction as Op;
 use hayro_syntax::object::dict::keys::{
-    ANNOTS, AP, AS, BBOX, CONTENTS, F, FORM, G, N, RESOURCES, SMASK, SUBTYPE,
+    ANNOTS, AP, AS, BBOX, COLORSPACE, CONTENTS, CS, D, F, FORM, N, RESOURCES, SUBTYPE,
 };
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::{Page, Resources};
 use std::collections::HashMap;
 
 /// The bytes that the library keeps for each step of a path, until the path is drawn.
-const PER_STEP: usize = 56;
+const PER_PATH_STEP: usize = 56;
 /// And for each state that is saved, until it is taken back. Drawing a form saves one, and counts
 /// as much, as a very short one that is drawn very often would take no bytes but a long time.
 const PER_STATE: usize = 1024;
@@ -29,7 +30,7 @@ const PER_OUTLINE: usize = 2048;
 /// How many letters that are only drawn one of those counts as.
 const OUTLINED: usize = 16;
 /// Forms that are inside of each other. The library draws none that are deeper.
-const DEEPEST: usize = 32;
+const DEEPEST_FORM: usize = 32;
 
 /// A page that can be drawn within the limits.
 pub(super) struct Weighed<'a> {
@@ -61,6 +62,7 @@ pub(super) fn page<'a>(
         room,
         tokens,
         reach,
+        used: HashMap::new(),
         forms: HashMap::new(),
         open: Vec::new(),
     };
@@ -188,6 +190,8 @@ struct Walk<'a, 'c> {
     room: Room<'c>,
     tokens: usize,
     reach: Reach<'a, 'c>,
+    /// What each use takes of what resources have under a name, by where those resources are.
+    used: HashMap<(Place, Vec<u8>), usize>,
     /// What was gone through already.
     forms: HashMap<Drawn, Weight>,
     /// What is being drawn now.
@@ -221,16 +225,19 @@ impl<'a> Walk<'a, '_> {
         before: Weight,
     ) -> Result<Weight> {
         let mut clips = clips;
-        let mut spent = Weight::default();
+        let most = self.left(before, &Held::default())?;
+        let mut spent = Weight {
+            bytes: images::effort(content, Room { most, ..self.room })?,
+            ..Weight::default()
+        };
         let mut held = Held::default();
         let mut states = Vec::new();
         let mut ops = TypedIter::new(content);
         while let Some(op) = ops.next() {
             check_cancel(self.room.cancel)?;
             let mut shown = 0;
-            if looks_up(&op) {
-                spent.bytes = spent.bytes.saturating_add(PER_LOOKUP);
-            }
+            let looked_up = self.looked_up(&op, resources)?;
+            spent.bytes = spent.bytes.saturating_add(looked_up);
             match op {
                 Op::SaveState(_) => {
                     states.push((clips, held));
@@ -248,8 +255,8 @@ impl<'a> Walk<'a, '_> {
                 | Op::CubicTo(_)
                 | Op::CubicStartTo(_)
                 | Op::CubicEndTo(_)
-                | Op::ClosePath(_) => held.path = held.path.saturating_add(PER_STEP),
-                Op::RectPath(_) => held.path = held.path.saturating_add(5 * PER_STEP),
+                | Op::ClosePath(_) => held.path = held.path.saturating_add(PER_PATH_STEP),
+                Op::RectPath(_) => held.path = held.path.saturating_add(5 * PER_PATH_STEP),
                 Op::FillPathEvenOdd(_)
                 | Op::FillPathNonZero(_)
                 | Op::FillPathNonZeroCompatibility(_)
@@ -271,21 +278,12 @@ impl<'a> Walk<'a, '_> {
                     let lengths = texts.map(|text| text.into_string().map_or(0, |text| text.len()));
                     shown = lengths.sum();
                 }
-                Op::Shading(name) => {
-                    let shading = resources.get_shading(name.0);
-                    spent.bytes = spent.bytes.saturating_add(self.shading(shading)?);
-                }
-                Op::StrokeColorNamed(color) => {
-                    let pattern = color.1.and_then(|name| resources.get_pattern(name));
-                    spent.bytes = spent.bytes.saturating_add(self.shading(pattern)?);
-                }
-                Op::NonStrokeColorNamed(color) => {
-                    let pattern = color.1.and_then(|name| resources.get_pattern(name));
-                    spent.bytes = spent.bytes.saturating_add(self.shading(pattern)?);
-                }
-                Op::SetGraphicsState(state) => {
-                    let mask = self.state(state.0, resources, before.and(spent), &held)?;
-                    spent.bytes = spent.bytes.saturating_add(mask);
+                Op::SetGraphicsState(name) => {
+                    let state = resources.get_ext_g_state(name.0);
+                    if state.is_some_and(|state| state.contains_key(D)) {
+                        // It can have a pattern of dashed lines, which is in what it takes.
+                        held.dashes = looked_up;
+                    }
                 }
                 Op::XObject(name) => {
                     let mut before = before.and(spent);
@@ -311,31 +309,41 @@ impl<'a> Walk<'a, '_> {
         Ok(spent)
     }
 
-    fn shading(&mut self, object: Option<Object<'a>>) -> Result<usize> {
-        object.map_or(Ok(0), |object| self.reach.shading(object))
+    /// What it takes the library to find what `op` names in the resources, and to use it.
+    fn looked_up(&mut self, op: &Op<'_, '_>, resources: &Resources<'a>) -> Result<usize> {
+        let (found, name, usage) = match op {
+            Op::XObject(name) => (&resources.x_objects, Some(name.0), Usage::Drawn),
+            Op::SetGraphicsState(name) => (&resources.ext_g_states, Some(name.0), Usage::State),
+            Op::TextFont(font) => (&resources.fonts, Some(font.0), Usage::Font),
+            Op::Shading(name) => (&resources.shadings, Some(name.0), Usage::Color),
+            Op::ColorSpaceStroke(name) => (&resources.color_spaces, Some(name.0), Usage::Color),
+            Op::ColorSpaceNonStroke(name) => (&resources.color_spaces, Some(name.0), Usage::Color),
+            Op::StrokeColorNamed(color) => (&resources.patterns, color.1, Usage::Color),
+            Op::NonStrokeColorNamed(color) => (&resources.patterns, color.1, Usage::Color),
+            Op::InlineImage(image) => {
+                let dict = image.0.dict();
+                let name = dict.get::<Name<'_>>(CS);
+                let name = name.or_else(|| dict.get::<Name<'_>>(COLORSPACE));
+                return self.used(&resources.color_spaces, name.as_ref(), Usage::Color);
+            }
+            _ => return Ok(0),
+        };
+        self.used(found, name, usage)
     }
 
-    /// The bytes of the functions and of the form of a mask in a graphics state. All are unpacked
-    /// each time that the state is set, also when nothing is drawn with it.
-    fn state(
-        &mut self,
-        state: &Name<'_>,
-        resources: &Resources<'a>,
-        before: Weight,
-        held: &Held,
-    ) -> Result<usize> {
-        let Some(state) = resources.get_ext_g_state(state) else {
-            return Ok(0);
+    fn used(&mut self, found: &Dict<'a>, name: Option<&Name<'_>>, usage: Usage) -> Result<usize> {
+        let Some(name) = name else {
+            return Ok(PER_LOOKUP);
         };
-        let functions = self.reach.state(&state)?;
-        let mask = state.get::<Dict<'_>>(SMASK);
-        let Some(form) = mask.and_then(|mask| mask.get::<Stream<'_>>(G)) else {
-            return Ok(functions);
-        };
-        let most = self.left(before, held)?;
-        let room = Room { most, ..self.room };
-        let mask = measure(form.dict(), &form.raw_data(), room)?.bytes;
-        Ok(functions.saturating_add(mask))
+        let key = (place(found.data()), name.to_vec());
+        if let Some(bytes) = self.used.get(&key) {
+            return Ok(*bytes);
+        }
+        let object = found.get::<Object<'a>>(&**name);
+        let bytes = object.map_or(Ok(0), |object| self.reach.again(&object, usage))?;
+        let bytes = bytes.saturating_add(PER_LOOKUP);
+        self.used.insert(key, bytes);
+        Ok(bytes)
     }
 
     /// Go through what the resources have under a name to draw. None when that is no form.
@@ -388,14 +396,14 @@ impl<'a> Walk<'a, '_> {
         let weight = match self.forms.get(&drawn) {
             Some(weight) => {
                 // It can be drawn deeper inside of others now.
-                if self.open.len() + weight.height > DEEPEST {
+                if self.open.len() + weight.height > DEEPEST_FORM {
                     return Err(damaged_form());
                 }
                 *weight
             }
             None => {
                 let is_boxed = dict.get::<[f32; 4]>(BBOX).is_some();
-                let is_cyclic = self.open.contains(&drawn) || self.open.len() >= DEEPEST;
+                let is_cyclic = self.open.contains(&drawn) || self.open.len() >= DEEPEST_FORM;
                 if !is_boxed || is_cyclic {
                     return Err(damaged_form());
                 }
@@ -425,21 +433,6 @@ impl<'a> Walk<'a, '_> {
         self.check(before.and(weight))?;
         Ok(weight)
     }
-}
-
-fn looks_up(op: &Op<'_, '_>) -> bool {
-    matches!(
-        op,
-        Op::XObject(_)
-            | Op::SetGraphicsState(_)
-            | Op::Shading(_)
-            | Op::TextFont(_)
-            | Op::ColorSpaceStroke(_)
-            | Op::ColorSpaceNonStroke(_)
-            | Op::InlineImage(_)
-            | Op::StrokeColorNamed(_)
-            | Op::NonStrokeColorNamed(_)
-    )
 }
 
 /// Whether `object` is a form, and not an image. The library draws nothing that does not say it.

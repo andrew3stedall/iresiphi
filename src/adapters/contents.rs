@@ -365,18 +365,8 @@ impl Inspection<'_> {
         let (table, pages) = (&mut self.tables[at], &mut self.pages);
         let (file, start) = (self.file, &self.start);
         super::by_column::look_at_pdf(bytes, file - 1, &settings, limits, self.cancel, |page| {
-            let number = page.number();
-            let [width_pt, height_pt] = page.size();
-            let group = super::contents_pages::PageGroup {
-                file,
-                first: number,
-                last: number,
-                width_pt,
-                height_pt,
-                rotation: page.rotation(),
-                content: page.content(),
-                invisible_text: page.has_invisible_text(),
-            };
+            let group = page.group();
+            let number = group.first;
             pages.add(group, &|| format!("{start}page:{number}"));
             page.records(&columns, |record, values| {
                 limit(table.found.rows < most, "source row count")?;
