@@ -123,7 +123,7 @@ struct Effort<'c> {
 impl<'c> Effort<'c> {
     /// Several times the size, as one part is read more than once, and enough for a small file.
     fn for_file(bytes: &[u8], cancel: &'c AtomicBool) -> Self {
-        let left = bytes.len().saturating_mul(16).saturating_add(64 << 20);
+        let left = bytes.len().saturating_mul(16).saturating_add(16 << 20);
         Self { left, cancel }
     }
 
