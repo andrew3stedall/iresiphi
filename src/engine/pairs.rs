@@ -503,6 +503,7 @@ mod tests {
                     })
                     .collect();
                 Row {
+                    field_locations: None,
                     fields,
                     raw: Default::default(),
                     reference: SourceReference {

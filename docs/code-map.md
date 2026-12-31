@@ -37,7 +37,7 @@ The modules of the bindings themselves:
 | `python/iresiphi/__init__.py` | The package's functions and handles over the Rust core |
 | `python/iresiphi/authoring.py` | Writing a recipe as records, lookups and expressions |
 | `python/iresiphi/build.py` | Builders for plain recipe declarations |
-| `python/iresiphi/files.py` | Naming the file each source is read from |
+| `python/iresiphi/files.py` | Naming the file each source is read from, and the type of the places on a page that evidence gives |
 | `python/iresiphi/errors.py` | The exceptions, each carrying the Rust diagnostic |
 | `python/iresiphi/_native.pyi` | Types of the compiled module |
 | `bindings/node/src/authoring.ts`, `files.ts` | The same as `authoring.py` and `files.py`, in TypeScript |
@@ -99,11 +99,25 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   the cells of each row, with `xml_text.rs` for texts.
 - For a database, SQLite says where a table starts and which columns it has, and `pages.rs`
   finds the records in the pages of the file.
+- For PDF files, `pdf.rs` reads each file once for all sources of the run that read it, and shares
+  its pages out over the threads. `pdf/document.rs` opens a file and gives the words of a page, and
+  whether the page has images or invisible text. `pdf/records.rs` makes the words, lines or blocks
+  that one source reads of them. For that, `pdf/containers.rs` checks a file before the library
+  opens it, `pdf/effort.rs` says how much of a damaged file is read for that, and
+  `pdf/contents.rs` checks that the file has all its pages. `pdf/weigh.rs` unpacks the content of a
+  page and checks how much the page takes before it is drawn. `pdf/reach.rs` adds up the fonts,
+  colors and functions that it can use for that, and `pdf/images.rs` what it takes to find the ends
+  of the images in its content. They unpack streams with `pdf/unpacked.rs`, which has a limit.
+  `pdf/frame.rs` says where a page shows its content and turns places into the edges of a record,
+  `pdf/glyphs.rs` takes the glyphs that a page shows, and whether it has images or invisible text,
+  `pdf/fonts.rs` says how tall the text is, and `pdf/words.rs` puts the glyphs together into words,
+  lines and blocks. `pdf/look.rs` goes through a file for `inspect`, in place of `pdf.rs`. All are
+  compiled only with the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
 Each format has one reader. The pieces of a file are read at the same time and put in order, by
-`pieces.rs` for CSV files and by `json.rs` for documents, so what is wrong first in the source is
+`pieces.rs` for CSV and PDF files and by `json.rs` for documents, so what is wrong first in the source is
 reported, whichever thread was faster. `joining.rs` and
 `checks.rs` say what is wrong with the table.
 
@@ -154,7 +168,7 @@ the order of the recipe and file by file, although they were read at the same ti
   CSV file into UTF-8.
 - `xlsx_place.rs` finds the cells of a workbook that a binding names by a sheet, a named
   range or a table.
-- `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
+- `csv_settings.rs`, `xlsx_settings.rs` and `pdf_settings.rs` read the settings of a binding, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
   that the binding says is written another way.
@@ -253,7 +267,7 @@ the finished directory into place in one step.
 | `names.rs` | `names!`, which declares an enum with the word each value is written as |
 | `pipeline.rs` | A run that is prepared now and started later |
 | `adapters/bindings.rs`, `schemas.rs` | What a binding says, and comparing a file's columns with the recipe |
-| `adapters/contents.rs`, `contents_table.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and trying every type and format on a column |
+| `adapters/contents.rs`, `contents_table.rs`, `contents_pages.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each table, collecting what the pages of a PDF are, and trying every type and format on a column |
 | `adapters/cloud_auth.rs`, `cloud_store.rs` | Remote allowlists, credentials, ordered prefix expansion, and bounded cloud object reads |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_place.rs`, `xlsx_values.rs` | Checking a workbook, its settings, which cells it reads, and their values |
@@ -263,10 +277,12 @@ the finished directory into place in one step.
 
 ## Rules that hold everywhere
 
-- **Decimals are exact.** No value passes through a float, in any language. The one
-  exception is an XLSX number cell, which the workbook itself stores as a binary double:
-  it is read to its shortest decimal text and rounded to the scale its binding declares
-  ([preview](preview.md)).
+- **Decimals are exact.** No value passes through a float, in any language. There are
+  two exceptions. An XLSX number cell, which the workbook itself stores as a binary double,
+  is read to its shortest decimal text and rounded to the scale its binding declares
+  ([preview](preview.md)). The place of text on a page of a PDF is
+  calculated from the drawing, and kept to a ten-thousandth of
+  a point, and rounded once to what a record has ([PDF sources](pdf.md)).
 - **Order does not depend on threads.** `parallel.rs` returns work in the order it was
   handed out, so a run gives the same rows and the same first error on any machine.
 - **A line whose lookup fails is not dropped.** It stays in the output with a status
@@ -295,7 +311,7 @@ before, kept in `tests/fixtures/expected_results.txt`. It makes recipes, files a
 that chance rarely makes. The comment at its top says how to see a difference and how to keep a
 new result. In a build with debug assertions, `IRESIPHI_COLUMNS=split` splits even small files
 over several threads.
-`adapters/reader_cases.rs` makes random files of every format, plain, unusual and damaged, for the
+`adapters/reader_cases.rs` makes random files of every format but PDF, plain, unusual and damaged, for the
 tests of the readers inside the crate. It has a file for each format.
 `adapters/reader_cases/expected.rs` reads them and compares each with a digest of what it gave
 before, kept in `tests/fixtures/expected_reads.txt`: every record with its place, or every word of
@@ -304,6 +320,14 @@ inspecting some of them finds too. The smallest file
 for each error is kept in `tests/fixtures/broken_files.json`, because another version of a library
 may write other bytes. The comment at its top says how to see a difference and how to keep a new
 result.
+`tests/pdf.rs`, `tests/pdf_files.rs`, for several files and several sources of one file,
+`tests/pdf_hostile.rs`, for files that are damaged, encrypted or made to take too much,
+`tests/pdf_inspect.rs`, for what `inspect` says of a file, `tests/pdf_modes.rs`, for lines and
+blocks, and `tests/pdf_pages.rs`, for the places on turned and cropped pages, need the `pdf`
+feature. They make their files with `tests/support/pdf.rs` and
+`tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
+says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf` and `pdf_inspect.pdf`, which
+`tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.

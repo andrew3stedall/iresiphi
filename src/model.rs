@@ -842,6 +842,7 @@ names! {
         Arrow = "arrow",
         Csv = "csv",
         Xlsx = "xlsx",
+        Pdf = "pdf",
         Sqlite = "sqlite",
         Postgres = "postgres",
         Snowflake = "snowflake",
@@ -1085,6 +1086,8 @@ impl SourceReference {
             at.into()
         } else if let Some((sheet, row)) = at.rsplit_once('!') {
             format!("{sheet} row {row}")
+        } else if at.starts_with("page:") {
+            at.replace(' ', ", ").replace(':', " ")
         } else {
             at.replacen(':', " ", 1)
         };
@@ -1104,6 +1107,29 @@ impl SourceReference {
         }
     }
 }
+names! {
+    /// How a value of a document with pages was read.
+    pub enum TextOrigin {
+        /// From text that the file itself has.
+        Native = "native",
+    }
+}
+/// Where on a page of a document a value comes from. Its fields are in the order of their
+/// names, as in all evidence, so that every format of a bundle has the same text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FieldLocation {
+    /// The left, top, right and bottom edges, from the top left of the visible page,
+    /// in the units that the binding asks for.
+    pub bbox: [String; 4],
+    /// How sure the reader was, from 0 to 1. None for text that was not recognized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
+    pub origin: TextOrigin,
+    /// The number of the page, counted from 1.
+    pub page: u32,
+}
+/// The places that each field of a record comes from, in reading order.
+pub type FieldLocations = crate::record::FieldMap<std::sync::Arc<[FieldLocation]>>;
 /// One source record: typed values and the original projected values, keyed by
 /// field name. Records of one source share their field names
 /// ([`crate::record::FieldMap`]).
@@ -1112,6 +1138,9 @@ pub struct Row {
     pub fields: crate::record::FieldMap<Value>,
     pub reference: SourceReference,
     pub raw: crate::record::FieldMap<serde_json::Value>,
+    /// Only for a record of a document with pages, whose binding keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_locations: Option<FieldLocations>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1141,8 +1170,29 @@ pub struct Limits {
     /// Omitted from serialized JSON when unset so the default profile is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statement_timeout_secs: Option<u64>,
+    /// Pages of one PDF file. Left out of serialized JSON when unset, like the two below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_pages: Option<usize>,
+    /// Bytes that the tables of one PDF file unpack to, and those that one page of it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_stream_bytes: Option<usize>,
+    /// Bytes of text that one page of a PDF shows, as its content has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_tokens: Option<usize>,
 }
 impl Limits {
+    /// Effective number of pages of one PDF file.
+    pub fn pdf_pages(&self) -> usize {
+        self.pdf_pages.unwrap_or(100_000)
+    }
+    /// Effective number of unpacked bytes for the tables, and for each page, of a PDF file.
+    pub fn pdf_stream_bytes(&self) -> usize {
+        self.pdf_stream_bytes.unwrap_or(256 << 20)
+    }
+    /// Effective number of bytes of shown text for each page of a PDF file.
+    pub fn pdf_tokens(&self) -> usize {
+        self.pdf_tokens.unwrap_or(250_000)
+    }
     /// Effective connection timeout for networked connectors.
     pub fn connect_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.connect_timeout_secs.unwrap_or(15).max(1))
@@ -1182,6 +1232,9 @@ impl Default for Limits {
             transfer_keys: 10_000,
             connect_timeout_secs: None,
             statement_timeout_secs: None,
+            pdf_pages: None,
+            pdf_stream_bytes: None,
+            pdf_tokens: None,
         }
     }
 }
@@ -1495,6 +1548,7 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         | "INVALID_PARQUET"
         | "INVALID_ARROW"
         | "INVALID_XLSX"
+        | "INVALID_PDF"
         | "XLSX_QUANTIZATION_REQUIRED"
         | "XLSX_CELL_ERROR"
         | "XLSX_MERGED_CELL"

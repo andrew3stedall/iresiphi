@@ -7,6 +7,7 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 | Builder | Summary |
 | --- | --- |
 | [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](#json-ndjson-csv-xlsx-and-sqlite) | Name the file or files a source is read from, by their type. |
+| [`pdf`](#pdf) | Experimental binding for the words, lines or blocks of PDF files. |
 | [`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`](#experimental-sources-parquet-arrow-arrow_table-postgres-and-snowflake) | Experimental bindings for Parquet, Arrow IPC, Python dataframes, PostgreSQL, and Snowflake. |
 | [`binding`](#binding) | Bind one recipe source ID to a concrete source with adapter settings. |
 | [`policy`](#policy) | Declare allowed read/output roots, resource budgets, placement, key transfers, and evidence policy. |
@@ -61,6 +62,65 @@ files = {
 }
 with rsp.run(recipe, files) as result:
     ...
+```
+
+---
+
+## `pdf`
+
+*(Experimental)* Read the words, lines or blocks of one or more PDF files. Each is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how they are put together and what is refused.
+
+### Syntax
+
+```python signature
+rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points")
+```
+
+### Arguments
+
+- **`path`** *(required)*: Path to a PDF file, or a list of paths read as one source. The column `file` tells their records apart. See [Several files](../../pdf.md#several-files).
+- **`mode`** *(required)*: What each record is: `"words"`, `"lines"` or `"blocks"`. A line goes across all columns of text on the page.
+- **`ocr`** *(required)*: `"never"`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
+- **`field_bboxes`** *(optional, default `True`)*: Whether [evidence](../classes/run-result.md#evidence) has `field_locations`, which says where on the page each field comes from. `False` takes less memory.
+- **`units`** *(optional, default `"points"`)*: `"points"` gives places in points from the top left of the visible page, with 2 decimal places. `"normalized"` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
+
+A scan that was made searchable holds its words as invisible text. That is left out, so such a file gives no records and **no error**.
+
+### Example
+
+With the file [pdf_words.pdf](../../../tests/fixtures/pdf_words.pdf):
+
+```python
+import iresiphi as rsp
+
+
+class Word(rsp.Record, identity=["page", "word_id"]):
+    page = rsp.integer()
+    word_id = rsp.integer()
+    text = rsp.text()
+    x0 = rsp.decimal()
+
+
+words = rsp.source("words", Word)
+found = rsp.output("found", one_row_per=words,
+                   columns={"page": words.page, "text": words.text, "x0": words.x0})
+with rsp.run(rsp.recipe("words", found),
+             {"words": rsp.pdf("pdf_words.pdf", mode="words", ocr="never")},
+             rsp.policy(evidence="full")) as result:
+    for row in result.rows("found"):
+        print(row["page"], row["text"], row["x0"])
+    print(result.evidence()[0]["field_locations"]["text"])
+```
+
+```text
+1 Invoice 72.00
+1 INV-7 113.35
+1 Freight 72.00
+1 12.50 112.68
+2 Freight 72.00
+2 1.10 112.68
+2 café 300.00
+[{'bbox': ['72.00', '63.38', '110.02', '74.48'], 'origin': 'native', 'page': 1}]
 ```
 
 ---
@@ -136,7 +196,7 @@ iresiphi.build.binding(
 ### Arguments
 
 - **`path`** *(required)*: Path to the local file or SQLite database, or a list of files to [read as one source](#several-files-as-one-source). Each must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots. For [JSON held in memory](#json-held-in-memory), use `iresiphi.json`.
-- **`adapter`** *(required)*: One of the five release-supported adapters (`"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, `"sqlite"`), or an experimental one (`"parquet"`, `"arrow"`, `"postgres"`, `"snowflake"`). An unknown adapter is refused with `UNSUPPORTED_ADAPTER` before anything is checked or run.
+- **`adapter`** *(required)*: One of the five release-supported adapters (`"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, `"sqlite"`), or an experimental one (`"pdf"`, `"parquet"`, `"arrow"`, `"postgres"`, `"snowflake"`). An unknown adapter is refused with `UNSUPPORTED_ADAPTER` before anything is checked or run.
 - **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
 
 ### Supported Adapters & Settings
@@ -148,6 +208,7 @@ iresiphi.build.binding(
 | `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. Any other data cell that starts with two backslashes loses one, so `\\server` reads as `\server`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name, or `int`, 1-based position among the worksheets) or `range` (`str`, exact name of a named range or Excel table), or both; `header_row` (`int`, 1-based row of the column headers, counted from the top of the `range` if there is one) | `decimal_quantization` (`{field: {"scale": 0..38, "rounding": ...}}`), `excel_dates` (`list[str]` of date/timestamp field names; a timestamp is rounded to the millisecond), `leave_out`, `date_format`, `timestamp_format`, `timezone`, `number_format` (for text cells or offset-free timestamps), `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. A field that would read a merged cell other than the top-left one fails with `XLSX_MERGED_CELL`. |
 | `"sqlite"` | `table` (`str`, ordinary rowid table name) | `timezone` (for offset-free timestamp text) | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. A database with an unfinished write in its rollback journal is refused (`INVALID_SQLITE`); see [SQLite sources](../../sqlite.md#binding-a-table). |
+| `"pdf"` *(experimental)* | `mode` (`"words"`, `"lines"` or `"blocks"`), `ocr` (`"never"`) | `field_bboxes` (`bool`, default `true`), `units` (`"points"`, the default, or `"normalized"`) | See [`pdf`](#pdf). |
 | `"parquet"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Parquet file(s) with flat column projection. Local columnar reads hold the encoded file once; record fallback copies it once more while decoding. See [support matrix](../../support.md#parquet-and-arrow-limits). |
 | `"arrow"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format`, `prefix` (`bool`) or `storage` (`{"prefix": bool}`) for cloud URIs | Arrow IPC file(s) or streams with flat column projection. Also used by `arrow_table(...)`. |
 | `"postgres"` *(experimental)* | `database`, `user`, `table` | `schema` (default `"public"`), `host`, `port`, `timezone`, `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `auth_mode`, `service`, `service_file`, `password_env`, `password_file`, `pgpass_file`, `aws_region`, `tenant_id`, `client_id`, `client_secret_env`, `token_env`, `token_file` | `path` is a `postgresql://` URI, or a Unix socket on Linux. See the [support matrix](../../support.md#postgresql-limits). |
@@ -368,6 +429,9 @@ When limits are omitted, the byte budget is one quarter of available memory, wit
 | `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |
 | `connect_timeout_secs` | `15` (optional) | Connection timeout in seconds for remote database and cloud adapters (minimum 1). |
 | `statement_timeout_secs` | `60` (optional) | Statement or request timeout in seconds for remote database and cloud adapters (minimum 1). |
+| `pdf_pages` | `100_000` (optional) | Maximum pages of one PDF file. |
+| `pdf_stream_bytes` | `268_435_456` (256 MiB, optional) | Maximum bytes that the tables of one PDF file unpack to, and by itself that each page takes to draw. See [PDF sources](../../pdf.md#limits). |
+| `pdf_tokens` | `250_000` (optional) | Maximum bytes of text that one page of a PDF shows. |
 
 ### Returns
 

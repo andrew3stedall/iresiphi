@@ -1,0 +1,135 @@
+// Words of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` makes the
+// file and the results that are compared here.
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const rsp = require('..');
+
+const fixtures = path.join(__dirname, '../../../tests/fixtures');
+const file = path.join(fixtures, 'pdf_words.pdf');
+const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_words.parity.json'), 'utf8'));
+const words = (options = {}) => rsp.pdf(file, {mode: 'words', ocr: 'never', ...options});
+
+async function run(t, binding, policy = {}) {
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  const result = await rsp.run(recipe, {words: binding, others: words()}, {policy: {evidence: 'full', ...policy}});
+  t.after(() => result.close());
+  return result;
+}
+/** Whole numbers of a record are bigint, and those of the shared results are not. */
+const plain = value => JSON.parse(JSON.stringify(value, (_, each) => typeof each === 'bigint' ? Number(each) : each));
+const typed = rows => rows.map(row => Object.fromEntries(Object.entries(row).map(([name, {kind, value}]) =>
+  [name, kind === 'null' ? null : kind === 'int64' ? BigInt(value) : value])));
+const rows = typed(golden.rows);
+const pick = (record, names) => Object.fromEntries(names.map(name => [name, record[name]]));
+const placed = (records, reference) => plain(records.map(record => ({
+  ...pick(record[reference], ['source', 'location', 'fingerprint']), field_locations: record.field_locations})));
+
+test('the helper writes the binding of a PDF', () => {
+  const settings = {mode: 'words', ocr: 'never', field_bboxes: true, units: 'points'};
+  assert.deepEqual(words(), {path: file, adapter: 'pdf', settings});
+  assert.deepEqual(words({fieldBboxes: false}).settings, {...settings, field_bboxes: false});
+  assert.deepEqual(words({units: 'normalized'}).settings, {...settings, units: 'normalized'});
+  assert.equal(rsp.pdf('a.pdf', {mode: 'words', ocr: 'never'}).path, path.resolve('a.pdf'));
+});
+
+test('the words of a PDF are those that Rust and Python read', async t => {
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  assert.deepEqual([recipe.hash, recipe.canonicalJson()], [golden.recipe_hash, golden.canonical_json]);
+  const result = await run(t, words());
+  assert.equal(result.status, golden.status);
+  assert.deepEqual([...result.rows('words_found')], rows);
+  assert.deepEqual(plain(result.manifest.output_schema.words_found.columns), golden.schema);
+  assert.deepEqual(plain(result.manifest.sources.words.formats), golden.formats);
+  assert.deepEqual(placed(result.evidence(), 'source'), golden.primary);
+  assert.deepEqual(placed(result.evidence('candidate'), 'candidate'), golden.candidate);
+  assert.equal(result.evidence()[0].field_locations.text[0].page, 1n);
+  const names = ['code', 'severity', 'subject', 'affected_count'];
+  assert.deepEqual(plain(result.diagnostics.map(each => pick(each, names))), golden.diagnostics);
+});
+
+test('the places of the words can be left out', async t => {
+  const result = await run(t, words({fieldBboxes: false}));
+  assert.deepEqual([...result.rows('words_found')], rows);
+  assert.ok(result.evidence().every(record => !('field_locations' in record)));
+});
+
+test('the places can be parts of the page', async t => {
+  const {normalized} = golden;
+  const result = await run(t, words({units: 'normalized'}));
+  assert.deepEqual([...result.rows('words_found')], typed(normalized.rows));
+  assert.deepEqual(plain(result.evidence()[0].field_locations), normalized.field_locations);
+  assert.deepEqual(plain(result.manifest.sources.words.formats), normalized.formats);
+});
+
+test('a record can be a line or block', async t => {
+  assert.deepEqual(Object.keys(golden.modes).sort(), ['blocks', 'lines']);
+  for (const [mode, expected] of Object.entries(golden.modes)) {
+    const recipe = new rsp.Recipe(expected.canonical_json);
+    t.after(() => recipe.close());
+    const result = await rsp.run(recipe, {words: words({mode})}, {policy: {evidence: 'full'}});
+    t.after(() => result.close());
+    assert.deepEqual([...result.rows('texts')], typed(expected.rows));
+    assert.deepEqual(placed(result.evidence(), 'source'), expected.primary);
+  }
+});
+
+test('a list of files is one source', async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-pdf-')));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const copy = path.join(root, 'copy.pdf');
+  fs.copyFileSync(file, copy);
+  const word = rsp.record({file: rsp.integer(), page: rsp.integer(), word_id: rsp.integer(), text: rsp.text()},
+    {identity: ['file', 'page', 'word_id']});
+  const source = rsp.source('words', word);
+  const found = rsp.output('found', {oneRowPer: source, columns: {file: source.file, page: source.page, text: source.text}});
+  const binding = rsp.pdf([file, copy], {mode: 'words', ocr: 'never'});
+  assert.deepEqual(binding.path, [file, copy]);
+  const result = await rsp.run(rsp.recipe('several', found), {words: binding}, {policy: {evidence: 'full'}});
+  t.after(() => result.close());
+  const found_rows = [...result.rows('found')], half = found_rows.length / 2;
+  assert.deepEqual(found_rows.map(row => row.file), found_rows.map((_, at) => at < half ? 1n : 2n));
+  assert.deepEqual(found_rows.slice(half).map(row => ({...row, file: 1n})), found_rows.slice(0, half));
+  assert.equal(result.evidence()[half].source.location, 'file:2 page:1 word:1');
+});
+
+test('a PDF that cannot be read fails as in Rust and Python', async t => {
+  const failure = async binding => {
+    const error = await run(t, binding).then(() => assert.fail('the run succeeded'), error => error);
+    assert.ok(error instanceof rsp.IresiphiError, error);
+    return pick(error.record, ['code', 'phase', 'message', 'remediation']);
+  };
+  const {ocr, ...others} = words().settings;
+  assert.deepEqual(await failure({...words(), settings: others}), golden.errors.ocr_left_out);
+  assert.deepEqual(await failure(words({ocr: 'auto'})), golden.errors.ocr_auto);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-pdf-')));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const cutOff = path.join(root, 'cut_off.pdf');
+  fs.writeFileSync(cutOff, fs.readFileSync(file).subarray(0, golden.cut_off_at));
+  assert.deepEqual(await failure(rsp.pdf(cutOff, {mode: 'words', ocr: 'never'})), golden.errors.cut_off);
+});
+
+test('inspect says what Rust and Python say', async () => {
+  const inspected = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_inspect.parity.json'), 'utf8'));
+  for (const {mode, files, key, diagnostic_values, contents} of inspected) {
+    const binding = rsp.pdf(files.map(name => path.join(fixtures, name)), {mode, ocr: 'never'});
+    const found = await rsp.inspect(binding, {key, policy: {diagnostic_values}});
+    assert.deepEqual(plain(found), contents);
+    assert.equal(typeof found.pages.groups[1].rotation, 'bigint');
+  }
+});
+
+test('a limit can be set', async t => {
+  for (const limit of ['pdf_pages', 'pdf_stream_bytes', 'pdf_tokens']) {
+    await assert.rejects(run(t, words(), {limits: {[limit]: 1}}), error => {
+      assert.equal(error.code, 'RESOURCE_LIMIT');
+      return error.message.includes(`limits.${limit}`);
+    });
+    const result = await run(t, words(), {limits: {[limit]: 100_000}});
+    assert.equal(result.manifest.limits[limit], 100_000n);
+  }
+});

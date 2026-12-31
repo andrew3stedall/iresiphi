@@ -33,7 +33,9 @@ from .authoring import (
     integer, join_text, month, output, period, population, recipe, source, stack, status, text, timestamp, valid_on, window,
 )
 from .build import policy
-from .files import arrow, arrow_table, csv, json, ndjson, parquet, postgres, snowflake, sqlite, xlsx
+from .files import (
+    FieldLocation, FieldLocations, PageContent, PageGroup, PdfPages, arrow, arrow_table, csv, json, ndjson, parquet, pdf, postgres, snowflake, sqlite, xlsx,
+)
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
 __all__ = [
@@ -79,6 +81,12 @@ __all__ = [
     "csv",
     "xlsx",
     "sqlite",
+    "pdf",
+    "FieldLocation",
+    "FieldLocations",
+    "PageContent",
+    "PageGroup",
+    "PdfPages",
     "policy",
     "inspect",
     "Recipe",
@@ -131,6 +139,9 @@ def inspect(file, *, key=(), policy=None):
     first, with the options the file then needs. Several can fit, and nothing is chosen for
     you. ``key`` is a column, or a list of them, to check for being unique. ``notes`` are
     the rows and columns that a run would refuse or might misread.
+
+    Of PDF files it also says what the ``pages`` are: how large, and whether each has text that
+    can be read or only images, as a scan has.
 
     The report has no values of the file, unless ``policy`` sets ``diagnostic_values``.
     Each column then has ``samples``."""

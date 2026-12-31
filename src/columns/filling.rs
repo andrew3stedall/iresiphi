@@ -550,7 +550,9 @@ impl Part {
 
     /// The least memory that its records take in a table with others.
     pub(crate) fn least_held(&self) -> usize {
-        self.columns.iter().map(Filling::least_held).sum()
+        let columns = self.columns.iter().map(Filling::least_held);
+        let regions = self.files.iter().map(|file| size_of_val(&*file.regions));
+        columns.sum::<usize>() + regions.sum::<usize>()
     }
 }
 

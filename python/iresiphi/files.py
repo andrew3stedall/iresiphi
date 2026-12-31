@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path as LocalPath
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal, NotRequired, TypedDict
 
 from . import _native
 from . import build as b
@@ -60,6 +60,53 @@ type Json = Path | bytes | bytearray | memoryview | Parsed
 type DateFormat = str | Mapping[str, str]
 type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
+
+
+class FieldLocation(TypedDict):
+    """Where on a page of a PDF a value comes from, in ``field_locations`` of an evidence record."""
+    bbox: list[str]
+    """The left, top, right and bottom edges, from the top left of the visible page, in the
+    ``units`` that the binding asks for."""
+    origin: Literal["native"]
+    """``native`` for text that the file itself has."""
+    page: int
+    """The number of the page, from 1."""
+    confidence: NotRequired[str]
+    """From 0 to 1. Only for text that was recognized."""
+
+
+type PageContent = Literal["native_text", "native_text_and_images", "only_images", "neither"]
+
+
+class PageGroup(TypedDict):
+    """Pages of one PDF that follow each other and are alike, in what ``inspect`` says."""
+    file: int
+    """The number of the file in the source, from 1."""
+    first: int
+    last: int
+    """The numbers of the first and last page in the file, from 1."""
+    width_pt: str
+    height_pt: str
+    """The size of the visible area as it is read, in points, whatever ``units`` the binding has."""
+    rotation: Literal[0, 90, 180, 270]
+    """By how many degrees the page is turned clockwise to be read."""
+    content: PageContent
+    invisible_text: bool
+    """Whether it has text that is not to be seen, such as what a scanner recognized. It is not
+    read."""
+
+
+class PdfPages(TypedDict):
+    """The pages of all files of a PDF source, in ``pages`` of what ``inspect`` says."""
+    count: int
+    content: dict[PageContent, int]
+    """How many pages there are of each kind that there is."""
+    invisible_text: int
+    groups: list[PageGroup]
+    """The first 10,000. All pages are counted."""
+
+
+type FieldLocations = dict[str, list[FieldLocation]]
 
 
 def _location(path: Path) -> str:
@@ -198,6 +245,19 @@ def sqlite(path: Path, *, table: str | None = None, timezone: DateFormat | None 
 
     A run needs the name of the ``table``. ``rsp.inspect`` looks at every table without one."""
     return _file(path, "sqlite", table=table, timezone=timezone)
+
+
+def pdf(path: Files, *, mode: Literal["words", "lines", "blocks"], ocr: Literal["never"],
+        field_bboxes: bool = True,
+        units: Literal["points", "normalized"] = "points") -> dict[str, Any]:
+    """The words, lines or blocks of PDF files, each a record with its page and its box.
+
+    Experimental. Only text that the file itself has is read, which ``ocr="never"`` says.
+    Invisible text is left out, so a scan that was made searchable gives no records and no
+    error. With ``field_bboxes=False`` the evidence does not say where on the page each
+    field comes from, which takes less memory. Places are in ``points`` with 2 decimal
+    places, or ``normalized``: parts of the visible page from 0 to 1, with 6. See docs/pdf.md."""
+    return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes, units=units)
 
 
 def parquet(path: Files, *, date_format: DateFormat | None = None,

@@ -6,7 +6,7 @@ export type Data = null | boolean | string | number | bigint | Data[] | {[key: s
 export type RecordData = {[key: string]: unknown};
 /** JSON held in memory, as `json` makes it. `refused` says why a value could not be written as JSON, and `remediation` what to do instead. */
 export type InMemory = {memory: Uint8Array; listed?: boolean} | {refused: string; remediation?: string};
-export interface Binding {path: string | InMemory | readonly (string | InMemory)[]; adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake'; settings?: {[key: string]: Data}}
+export interface Binding {path: string | InMemory | readonly (string | InMemory)[]; adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'pdf' | 'arrow' | 'parquet' | 'postgres' | 'snowflake'; settings?: {[key: string]: Data}}
 export type Bindings = {[source: string]: Binding};
 /** What a run may use, and how. Without roots it may read the files it is given and write to its destination. A key that is undefined counts as left out. */
 export type Policy = PolicyOptions & (
@@ -46,6 +46,22 @@ export class Recipe {
   draw(bindings?: Bindings, run?: Run): string;
   close(): void;
 }
+/** Where on a page of a PDF a value comes from. */
+export interface FieldLocation {
+  /** The edges from the top left of the visible page, in the `units` that the binding asks for. */
+  bbox: [left: string, top: string, right: string, bottom: string];
+  /** `native` for text that the file itself has. */
+  origin: 'native';
+  /** The number of the page, from 1. */
+  page: bigint;
+  /** From 0 to 1. Only for text that was recognized. */
+  confidence?: string;
+}
+export type FieldLocations = {[field: string]: FieldLocation[]};
+export interface EvidenceRecord extends RecordData {
+  /** Only for a record that comes from a PDF. */
+  field_locations?: FieldLocations;
+}
 export class Run {
   private constructor();
   readonly runId: string; readonly status: string;
@@ -57,7 +73,7 @@ export class Run {
   batch(table: string, offset?: number, rows?: number): {[column: string]: Scalar}[];
   batches(table: string, rows?: number): Generator<{[column: string]: Scalar}[]>;
   /** The evidence records of one kind. After a run with a `destination`, `readBundle` has them, and this fails with `OUTPUT_WRITTEN`. */
-  evidence(kind?: 'primary' | 'candidate' | 'detail' | 'allocation' | 'duplicate'): RecordData[];
+  evidence(kind?: 'primary' | 'candidate' | 'detail' | 'allocation' | 'duplicate'): EvidenceRecord[];
   close(): void;
 }
 /** A workbook whose sheet, or a database whose table, is not named. Only `inspect` takes one. */
@@ -76,7 +92,7 @@ export interface ColumnContents {
   reads_as: Reading[];
   /** A type that reads most values, when only text reads all, and where the `others` are. */
   nearly?: Reading & {others: bigint; places: string[]};
-  /** How many values are stored each way. Not given for CSV, where all are text. */
+  /** How many values are stored each way. Not given for CSV and PDF, where all are text. */
   stored?: {[kind in StoredAs]?: bigint};
   blank: bigint; distinct: bigint;
   /** A few of the values, where the policy sets `diagnostic_values`. */
@@ -94,7 +110,30 @@ export interface TableContents {
   key?: {columns: string[]; unique: boolean; blank: bigint; repeated: bigint; places: string[]};
   notes: Note[];
 }
-export interface Contents {adapter: Binding['adapter']; files: bigint; tables: TableContents[]}
+/** What a page of a PDF shows. One with `only_images` is a scan, of which nothing is read. */
+export type PageContent = 'native_text' | 'native_text_and_images' | 'only_images' | 'neither';
+/** Pages of one file that follow each other and are alike. */
+export interface PageGroup {
+  /** The number of the file in the source, and of the first and last page in the file, all from 1. */
+  file: bigint; first: bigint; last: bigint;
+  /** The size of the visible area as it is read, in points, whatever `units` the binding has. */
+  width_pt: string; height_pt: string;
+  /** By how many degrees the page is turned clockwise to be read. */
+  rotation: 0n | 90n | 180n | 270n;
+  content: PageContent;
+  /** Whether it has text that is not to be seen, such as what a scanner recognized. It is not read. */
+  invisible_text: boolean;
+}
+/** The pages of all files of a PDF source. The first 10,000 groups are listed, and all pages counted. */
+export interface PdfPages {
+  count: bigint; content: {[kind in PageContent]?: bigint}; invisible_text: bigint; groups: PageGroup[];
+}
+export interface Contents {
+  adapter: Binding['adapter']; files: bigint;
+  /** Only for PDF files. */
+  pages?: PdfPages;
+  tables: TableContents[];
+}
 /**
  * What a file holds, for writing a recipe that reads it: its tables and columns, the types
  * that read each column, and whether `key` is unique. Leave out the sheet of a workbook or

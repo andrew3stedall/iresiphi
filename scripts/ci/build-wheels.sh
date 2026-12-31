@@ -18,7 +18,7 @@ maturin --version
 auditwheel --version
 ldd --version
 cd /io
-cargo metadata --locked --format-version 1 > ci-artifacts/inventory/cargo-metadata.json
+cargo metadata --locked --features python,pdf --format-version 1 > ci-artifacts/inventory/cargo-metadata.json
 maturin sdist --out ci-artifacts/dist
 tar -tzf ci-artifacts/dist/iresiphi-0.1.1.tar.gz > ci-artifacts/inventory/sdist.txt
 mkdir /tmp/iresiphi-sdist
@@ -28,7 +28,7 @@ cd /tmp/iresiphi-sdist/iresiphi-0.1.1
 for abi in cp312-cp312 cp313-cp313 cp314-cp314 cp315-cp315; do
   interpreter="/opt/python/$abi/bin/python"
   # The recorded 0.1.1 qualification expects interpreter-specific wheel tags.
-  maturin build --locked --release --features python --interpreter "$interpreter" \
+  maturin build --locked --release --features python,pdf --interpreter "$interpreter" \
     --compatibility manylinux_2_28 --out /tmp/wheels
   for wheel in /tmp/wheels/*"$abi"*.whl; do
     auditwheel show "$wheel" | tee "/io/ci-artifacts/audit/$abi-show.txt"

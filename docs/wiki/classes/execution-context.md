@@ -66,7 +66,7 @@ context.run(
 #### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](recipe.md) handle (snapshotted before work starts).
-- **`bindings`** *(required)*: The file or source binding for every declared source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts in-memory bytes or parsed values).
+- **`bindings`** *(required)*: The file or source binding for every declared source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts in-memory bytes or parsed values).
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: A [`CancellationToken`](cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: Path for a **new** output bundle directory.

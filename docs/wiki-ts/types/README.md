@@ -43,7 +43,7 @@ export type RecordData = {[key: string]: unknown};
 ```
 
 - `Data`: Portable JSON-like input data accepted in `Binding.settings` (numbers must be safe integers; fractional JS numbers are rejected with `NON_PORTABLE`).
-- `RecordData`: Structured metadata objects returned by `manifest`, `schema()`, `evidence()`, `validate()`, and `explain()`. All integer fields inside `RecordData` are parsed losslessly as `bigint`.
+- `RecordData`: Structured metadata objects returned by `manifest`, `schema()`, `evidence()`, `validate()`, and `explain()`. `evidence()` returns an `EvidenceRecord`, which adds the optional `field_locations` of a record that comes from a [PDF](../functions/README.md#pdf): for each field, a list of `FieldLocation` with `page`, `bbox`, `origin` and `confidence`. All integer fields inside `RecordData` are parsed losslessly as `bigint`.
 
 ---
 
@@ -58,13 +58,13 @@ export type JsonInput = string | Uint8Array | null | boolean | number | bigint |
 
 export interface Binding {
   path: string | InMemory | readonly (string | InMemory)[];
-  adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake';
+  adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'pdf' | 'arrow' | 'parquet' | 'postgres' | 'snowflake';
   settings?: {[key: string]: Data};
 }
 export type Bindings = {[source: string]: Binding};
 ```
 
-Prefer the helpers [`csv`](../functions/README.md#csv), [`json`](../functions/README.md#json), [`ndjson`](../functions/README.md#ndjson), [`xlsx`](../functions/README.md#xlsx), and [`sqlite`](../functions/README.md#sqlite) (plus experimental [`parquet`](../functions/README.md#parquet), [`arrow`](../functions/README.md#arrow), [`postgres`](../functions/README.md#postgres), and [`snowflake`](../functions/README.md#snowflake)), which resolve relative paths, encode `JsonInput` values into `InMemory` buffers, and map camelCase options to the exact Rust setting keys.
+Prefer the helpers [`csv`](../functions/README.md#csv), [`json`](../functions/README.md#json), [`ndjson`](../functions/README.md#ndjson), [`xlsx`](../functions/README.md#xlsx), and [`sqlite`](../functions/README.md#sqlite) (plus experimental [`pdf`](../functions/README.md#pdf), [`parquet`](../functions/README.md#parquet), [`arrow`](../functions/README.md#arrow), [`postgres`](../functions/README.md#postgres), and [`snowflake`](../functions/README.md#snowflake)), which resolve relative paths, encode `JsonInput` values into `InMemory` buffers, and map camelCase options to the exact Rust setting keys.
 
 ### `Policy` and `PolicyOptions`
 
@@ -94,7 +94,7 @@ A key of the policy that is `undefined` counts as left out, so `{evidence: maybe
 | `allowed_read_uris` | `[]` | Allowed cloud object URI prefixes (`s3://`, `gs://`, `az://`, `abfss://`) for remote file bindings. |
 | `allowed_output_uris` | `[]` | Reserved allowlist for remote output URIs (bundles currently write local directories only). |
 | `allowed_database_targets` | `[]` | Authorized database endpoints required for TCP PostgreSQL bindings. |
-| `limits` | *(Rust defaults)* | Overrides for resource and timeout budgets (`engine_bytes`, `file_bytes`, `input_bytes`, `xlsx_bytes`, `worksheet_cells`, `field_bytes`, `json_depth`, `anchor_rows`, `component_rows`, `lookup_rows`, `candidate_pairs`, `output_bytes`, `retained_bytes`, `batch_rows`, `batch_bytes`, `transfer_keys`, `connect_timeout_secs`, `statement_timeout_secs`). Defaults scale from available memory (16 MiB floor, 256 MiB / 1M-row fallback). |
+| `limits` | *(Rust defaults)* | Overrides for resource and timeout budgets (`engine_bytes`, `file_bytes`, `input_bytes`, `xlsx_bytes`, `worksheet_cells`, `field_bytes`, `json_depth`, `anchor_rows`, `component_rows`, `lookup_rows`, `candidate_pairs`, `output_bytes`, `retained_bytes`, `batch_rows`, `batch_bytes`, `transfer_keys`, `connect_timeout_secs`, `statement_timeout_secs`, `pdf_pages`, `pdf_stream_bytes`, `pdf_tokens`). Defaults scale from available memory (16 MiB floor, 256 MiB / 1M-row fallback). |
 | `diagnostic_values` | `false` | When `true`, diagnostic records may include raw source values (`record.values`, and up to 3 shown on `Found:` in `error.message`). |
 | `placement` | `'local'` | `'local'`, `'prefer_source'`, or `'require_source'` (PostgreSQL eligibility pushdown; also planned for Snowflake). |
 | `transfers` | `'none'` | `'none'` or `'keys'` (send lookup key values to capable PostgreSQL targets up to `limits.transfer_keys`). |
@@ -205,9 +205,32 @@ export interface TableContents {
   notes: Note[];
 }
 
+// What a page of a PDF shows. One with only_images is a scan, of which nothing is read.
+export type PageContent = 'native_text' | 'native_text_and_images' | 'only_images' | 'neither';
+
+// Pages of one file that follow each other and are alike
+export interface PageGroup {
+  file: bigint;
+  first: bigint;
+  last: bigint;
+  width_pt: string;
+  height_pt: string;
+  rotation: 0n | 90n | 180n | 270n;
+  content: PageContent;
+  invisible_text: boolean;
+}
+
+export interface PdfPages {
+  count: bigint;
+  content: {[kind in PageContent]?: bigint};
+  invisible_text: bigint;
+  groups: PageGroup[];
+}
+
 export interface Contents {
   adapter: string;
   files: bigint;
+  pages?: PdfPages; // only for PDF files
   tables: TableContents[];
 }
 ```

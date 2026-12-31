@@ -1,0 +1,277 @@
+//! The Rust part of the check that a PDF gives the same in Rust, Python and Node.
+//!
+//! `tests/fixtures/pdf_words.pdf` is made here, and what a recipe reads from it is kept in
+//! `tests/fixtures/pdf_words.parity.json`. `tests/python_pdf.py` and
+//! `bindings/node/test/pdf.test.js` read the same file and compare with the same results.
+//! `pdf_inspect.pdf` and `pdf_inspect.parity.json` are the same for what `inspect` says of a file.
+//! Make these files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
+#![cfg(feature = "pdf")]
+#[path = "support/pdf.rs"]
+mod support;
+use iresiphi::model::*;
+use iresiphi::{RunReport, inspect};
+use serde_json::{Value as Json, json};
+use std::path::{Path, PathBuf};
+use support::*;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// Two pages. `Freight` is on both, so looking it up by its text finds two words.
+fn document() -> Vec<u8> {
+    let first = [at(72, 72, "Invoice INV-7"), at(72, 100, "Freight 12.50")];
+    let second = [at(72, 72, "Freight 1.10"), at(300, 72, "caf\u{e9}")];
+    let (first, second) = (first.concat(), second.concat());
+    pages(HELVETICA, &[("", &first), ("", &second)], &[])
+}
+
+/// Every word with all that is known of it, and the page of the word with the same text.
+fn words() -> Recipe {
+    let column = |name: &str| json!({"name":name,"expr":{"op":"field","source":"words","field":name,"path":[]}});
+    let names = [
+        "page",
+        "block_id",
+        "line_id",
+        "word_id",
+        "text",
+        "x0",
+        "y0",
+        "x1",
+        "y1",
+        "confidence",
+        "origin",
+    ];
+    let mut columns: Vec<Json> = names.map(column).into();
+    columns.push(json!({"name":"same_text_on",
+        "expr":{"op":"field","source":"others","field":"page","path":["same_text"]}}));
+    let others = json!({
+        "page": field("page", "int64", false),
+        "word_id": field("word_id", "int64", false),
+        "text": field("text", "string", false),
+    });
+    recipe(json!({
+        "format_version":"0.1","name":"words of a PDF",
+        "sources":[
+            {"id":"words","projection":{"fields":word_fields()},
+                "identity":["page","word_id"],"grain":["page","word_id"]},
+            {"id":"others","projection":{"fields":others},
+                "identity":["page","word_id"],"grain":["page","word_id"]}],
+        "relationships":[{"id":"same_text","from":"words","to":"others",
+            "from_keys":["text"],"to_keys":["text"],"cardinality":"many_to_one"}],
+        "outputs":[{"id":"words_found","anchor":"words","columns":columns}]
+    }))
+}
+
+/// What each record of `file` is in another mode, with a recipe that reads all of it.
+fn of_mode(file: &Path, mode: &str) -> Json {
+    let case = Case::new(&std::fs::read(file).unwrap()).mode(mode);
+    let mut recipe: Json = serde_json::from_str(&case.recipe.canonical_json().unwrap()).unwrap();
+    let fields = recipe["sources"][0]["projection"]["fields"].as_object();
+    let columns = fields.unwrap().keys().map(
+        |name| json!({"name":name,"expr":{"op":"field","source":"words","field":name,"path":[]}}),
+    );
+    recipe["outputs"][0]["columns"] = columns.collect();
+    let case = Case {
+        recipe: support::recipe(recipe),
+        ..case
+    };
+    let report = case.run();
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
+    json!({
+        "canonical_json": case.recipe.canonical_json().unwrap(),
+        "rows": report.tables["texts"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "primary": placed(&report.evidence, "source"),
+    })
+}
+
+/// What a run says of `file`, with the binding of the words as `change` leaves it.
+fn read(file: &Path, change: impl FnOnce(&mut Binding)) -> RunReport {
+    let mut words = binding(file);
+    change(&mut words);
+    let bindings = Bindings::from([("words".into(), words), ("others".into(), binding(file))]);
+    let policy = Policy {
+        allowed_read_roots: vec![file.parent().unwrap().into()],
+        evidence: Evidence::Full,
+        ..Policy::default()
+    };
+    run(&self::words(), &bindings, &policy)
+}
+
+/// The parts of evidence that do not depend on where the file is.
+fn placed(records: &[Json], reference: &str) -> Json {
+    let placed = |record: &Json| {
+        json!({
+            "source": record[reference]["source"],
+            "location": record[reference]["location"],
+            "fingerprint": record[reference]["fingerprint"],
+            "field_locations": record["field_locations"],
+        })
+    };
+    records.iter().map(placed).collect()
+}
+
+fn failure(report: &RunReport) -> Json {
+    let error = &report.diagnostics[0];
+    json!({"code":error.code,"phase":error.phase,"message":error.message,"remediation":error.remediation})
+}
+
+fn parity(file: &Path) -> Json {
+    let report = read(file, |_| {});
+    let set = |name: &'static str, value: Json| {
+        move |binding: &mut Binding| drop(binding.settings.insert(name.into(), value))
+    };
+    let without = read(file, set("field_bboxes", json!(false)));
+    assert_eq!(report.tables, without.tables);
+    assert!(without.evidence[0].get("field_locations").is_none());
+    let normalized = read(file, set("units", json!("normalized")));
+    let cut_off = tempfile::tempdir().unwrap();
+    let cut_off_file = cut_off.path().canonicalize().unwrap().join("cut_off.pdf");
+    std::fs::write(&cut_off_file, &std::fs::read(file).unwrap()[..CUT_OFF_AT]).unwrap();
+    let recipe = words();
+    let diagnostics = report.diagnostics.iter().map(|each| {
+        json!({"code":each.code,"severity":each.severity,"subject":each.subject,"affected_count":each.affected_count})
+    });
+    json!({
+        "recipe_hash": recipe.hash().unwrap(),
+        "canonical_json": recipe.canonical_json().unwrap(),
+        "status": report.status,
+        "schema": report.manifest["output_schema"]["words_found"]["columns"],
+        "rows": report.tables["words_found"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "primary": placed(&report.evidence, "source"),
+        "candidate": placed(&report.candidate_evidence, "candidate"),
+        "formats": report.manifest["sources"]["words"]["formats"],
+        "normalized": {
+            "rows": normalized.tables["words_found"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+            "field_locations": normalized.evidence[0]["field_locations"],
+            "formats": normalized.manifest["sources"]["words"]["formats"],
+        },
+        "modes": {"lines": of_mode(file, "lines"), "blocks": of_mode(file, "blocks")},
+        "diagnostics": diagnostics.collect::<Vec<_>>(),
+        "cut_off_at": CUT_OFF_AT,
+        "errors": {
+            "ocr_auto": failure(&read(file, set("ocr", json!("auto")))),
+            "ocr_left_out": failure(&read(file, |binding| drop(binding.settings.remove("ocr")))),
+            "cut_off": failure(&read(&cut_off_file, |_| {})),
+        },
+    })
+}
+
+/// After so many bytes the file has no content of a page.
+const CUT_OFF_AT: usize = 300;
+
+/// A page of text, one that is turned and has an image too, a scan with text that a scanner
+/// recognized, and a page with nothing on it.
+fn document_to_inspect() -> Vec<u8> {
+    let image = stream(
+        "/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray",
+        "a",
+    );
+    let drawn = "q 612 0 0 792 0 0 cm /X Do Q ";
+    let text = [at(72, 72, "Invoice INV-7"), at(72, 100, "Freight 12.50")].concat();
+    let both = [drawn, &at(72, 400, "Freight 1.10")].concat();
+    let recognized = at(72, 72, "Freight").replace("BT", "BT 3 Tr");
+    let scan = [drawn, &recognized].concat();
+    let turned = "/Rotate 90/CropBox[0 100 500 792]";
+    let pages = [("", &*text), (turned, &both), ("", &scan), ("", "")];
+    support::pages(HELVETICA, &pages, &[image])
+}
+
+/// What `inspect` says of files in several ways, each with what it was asked.
+fn inspected() -> Json {
+    let policy = |diagnostic_values| Policy {
+        allowed_read_roots: vec![fixture("")],
+        diagnostic_values,
+        ..Policy::default()
+    };
+    let ask = |mode: &str, files: &[&str], key: &[&str], shows_values: bool| {
+        let paths: Vec<_> = files.iter().map(|name| fixture(name)).collect();
+        let mut binding = binding(&paths[0]);
+        binding.path = paths.try_into().unwrap();
+        binding.settings.insert("mode".into(), json!(mode));
+        let names: Vec<_> = key.iter().map(|name| (*name).to_owned()).collect();
+        let contents = inspect(&binding, &names, &policy(shows_values)).unwrap();
+        json!({"mode": mode, "files": files, "key": key, "diagnostic_values": shows_values,
+            "contents": contents})
+    };
+    let one = "pdf_inspect.pdf";
+    json!([
+        ask("words", &[one], &["page", "word_id"], false),
+        ask("lines", &[one], &["text"], true),
+        ask(
+            "blocks",
+            &[one, "pdf_words.pdf"],
+            &["page", "block_id"],
+            false
+        ),
+    ])
+}
+
+#[test]
+fn rust_says_of_a_file_what_python_and_node_do() {
+    let (pdf, golden) = (
+        fixture("pdf_inspect.pdf"),
+        fixture("pdf_inspect.parity.json"),
+    );
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    if bless {
+        std::fs::write(&pdf, document_to_inspect()).unwrap();
+    }
+    assert!(
+        std::fs::read(&pdf).unwrap() == document_to_inspect(),
+        "the PDF changed"
+    );
+    let actual = inspected();
+    let group = &actual[0]["contents"]["pages"]["groups"][1];
+    // These do not come from the file with the results.
+    assert_eq!(
+        [&group["width_pt"], &group["height_pt"]],
+        ["692.00", "500.00"]
+    );
+    assert_eq!(actual[2]["contents"]["pages"]["count"], 6);
+    if bless {
+        let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&golden, written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}
+
+#[test]
+fn rust_reads_what_python_and_node_do() {
+    let (pdf, golden) = (fixture("pdf_words.pdf"), fixture("pdf_words.parity.json"));
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    if bless {
+        std::fs::write(&pdf, document()).unwrap();
+    }
+    assert!(
+        std::fs::read(&pdf).unwrap() == document(),
+        "the PDF changed"
+    );
+    let actual = parity(&pdf);
+    // These do not come from the file with the results.
+    let text = |row: usize, name: &str| actual["rows"][row][name]["value"].clone();
+    assert_eq!(actual["rows"].as_array().unwrap().len(), 7);
+    assert_eq!([text(3, "text"), text(3, "x0")], ["12.50", "112.68"]);
+    assert_eq!([text(6, "text"), text(6, "x0")], ["caf\u{e9}", "300.00"]);
+    // It starts 72 points from the left of a page of 612.
+    let normalized = &actual["normalized"]["rows"][0];
+    let edges = ["x0", "y0", "x1", "y1"].map(|name| normalized[name]["value"].clone());
+    assert_eq!(edges, ["0.117647", "0.080030", "0.179765", "0.094045"]);
+    let line = &actual["modes"]["lines"]["rows"][2];
+    assert_eq!(line["text"]["value"], "Freight 1.10 caf\u{e9}");
+    assert_eq!(line["x1"]["value"], "322.68");
+    let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+    if bless {
+        std::fs::write(&golden, &written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}

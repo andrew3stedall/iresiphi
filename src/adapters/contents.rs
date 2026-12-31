@@ -9,6 +9,7 @@ use super::{
     budgets::limit,
     check_cancel,
     cloud_auth::is_cloud_uri_str,
+    contents_pages::{Pages, PdfPages},
     contents_table::{KeyColumn, Note, Table, TableContents, finish, rows},
     csv::{CsvRecords, is_left_out, text_of},
     csv_settings::CsvDialect,
@@ -40,6 +41,9 @@ use std::sync::atomic::AtomicBool;
 pub struct Contents {
     pub adapter: Adapter,
     pub files: usize,
+    /// What the pages are. Only for PDF files, whose records are in the one table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<PdfPages>,
     pub tables: Vec<TableContents>,
 }
 
@@ -82,6 +86,7 @@ pub fn inspect_with_cancel(
         levels: HashMap::new(),
         file: 0,
         start: String::new(),
+        pages: Pages::default(),
     };
     if binding.adapter == Adapter::Postgres {
         inspection.file = 1;
@@ -94,6 +99,7 @@ pub fn inspect_with_cancel(
         return Ok(Contents {
             adapter: binding.adapter,
             files: 1,
+            pages: None,
             tables,
         });
     }
@@ -114,14 +120,20 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(bytes),
+                Adapter::Pdf => inspection.pdf(bytes),
                 Adapter::Postgres | Adapter::Snowflake => {
-                    unreachable!("database bindings are handled before reading local files")
+                    unreachable!("such bindings are handled before reading local files")
                 }
                 Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),
             })
             .map_err(|e| in_file(e, &binding.path, number))?;
     }
     inspection.missing_arrays();
+    let pages = (binding.adapter == Adapter::Pdf).then(|| {
+        let (pages, notes) = std::mem::take(&mut inspection.pages).finish();
+        inspection.tables[0].found.notes.extend(notes);
+        pages
+    });
     let files = binding.path.count();
     let tables = finish(inspection.tables, files)?;
     if !key.is_empty() && tables.iter().all(|table| table.key.is_none()) {
@@ -130,6 +142,7 @@ pub fn inspect_with_cancel(
     Ok(Contents {
         adapter: binding.adapter,
         files,
+        pages,
         tables,
     })
 }
@@ -231,6 +244,7 @@ fn snowflake_contents(
     Ok(Contents {
         adapter: binding.adapter,
         files: 1,
+        pages: None,
         tables,
     })
 }
@@ -248,6 +262,7 @@ struct Inspection<'a> {
     /// The file being read, counted from 1, and how a place in it starts.
     file: usize,
     start: String,
+    pages: Pages,
 }
 
 impl Inspection<'_> {
@@ -328,6 +343,44 @@ impl Inspection<'_> {
             });
         }
         Ok(columns)
+    }
+
+    #[cfg(not(feature = "pdf"))]
+    fn pdf(&mut self, _: Arc<Vec<u8>>) -> Result<()> {
+        unreachable!("the settings of a PDF are refused in this build")
+    }
+
+    #[cfg(feature = "pdf")]
+    fn pdf(&mut self, bytes: Arc<Vec<u8>>) -> Result<()> {
+        let settings = super::pdf_settings::pdf_settings(self.binding)?;
+        let at = self.table(Vec::new(), TableContents::default())?;
+        // Also a file without a page has them.
+        let (names, columns): (Vec<_>, Vec<_>) = settings.mode.columns().unzip();
+        let places = self.columns(at, names.into_iter().map(Some))?;
+        let limits = &self.policy.limits;
+        // The recipe decides later which of these holds for the source.
+        let most = limits.anchor_rows.max(limits.component_rows);
+        let most = most.max(limits.lookup_rows);
+        let bytes = bytes::Bytes::from(Arc::unwrap_or_clone(bytes));
+        let (table, pages) = (&mut self.tables[at], &mut self.pages);
+        let (file, start) = (self.file, &self.start);
+        super::by_column::look_at_pdf(bytes, file - 1, &settings, limits, self.cancel, |page| {
+            let group = page.group();
+            let number = group.first;
+            pages.add(group, &|| format!("{start}page:{number}"));
+            page.records(&columns, |record, values| {
+                limit(table.found.rows < most, "source row count")?;
+                let cells = places.iter().zip(values).filter_map(|(place, text)| {
+                    let stored = Stored::Text;
+                    let cell = text.as_deref().map(|text| Cell { stored, text });
+                    Some(((*place)?, cell))
+                });
+                let step = settings.mode.step();
+                let place = || format!("{start}page:{number}{step}{record}");
+                table.row(&cells.collect::<Vec<_>>(), &|_, _| None, &place);
+                Ok(())
+            })
+        })
     }
 
     fn csv(&mut self, bytes: Arc<Vec<u8>>) -> Result<()> {

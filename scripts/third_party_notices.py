@@ -53,7 +53,7 @@ PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "UNLICENSE", "NOTICE")
 def generate(node):
     root = Path("bindings/node") if node else Path(".")
     targets = NODE_TARGETS if node else WHEEL_TARGETS
-    features = [] if node else ["--features", "python"]
+    features = [] if node else ["--features", "python,pdf"]
     meta = metadata(["--manifest-path", str(root / "Cargo.toml"), *features], targets)
     locked = tomllib.loads((root / "Cargo.lock").read_text())["package"]
     checksums = {(p["name"], p["version"]): p.get("checksum") for p in locked}

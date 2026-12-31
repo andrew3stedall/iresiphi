@@ -78,14 +78,14 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md). Rust c
 ## Support and deferral matrix
 
 This table lists what the preview implements. The [support matrix](support.md) says
-which of it the release supports: Parquet, Arrow, dataframes and PostgreSQL
-are experimental there.
+which of it the release supports: PDF, Parquet, Arrow, dataframes and
+PostgreSQL are experimental there.
 
 | Area | In this preview | Deferred |
 | --- | --- | --- |
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 to 3.15 release wheels, plus local `cp312-abi3` source wheels (`pyproject.toml`); source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; free-threaded CPython, PyPy |
 | Platforms | Supported: Linux x86_64 (glibc 2.28 or later, `manylinux_2_28` wheels), subject to the commit's CI evidence. Experimental, with wheels: Windows x86_64 ([windows.md](windows.md)), Linux ARM64, and macOS Apple Silicon | musl, macOS on Intel, Windows on ARM |
-| Inputs | Supported local files: UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays), NDJSON, CSV with an explicit dialect, XLSX with a sheet, named range or table and its header row, one table of a SQLite database file ([sqlite.md](sqlite.md)). Experimental: Parquet and Arrow IPC, Python tables and dataframes via `arrow_table`, PostgreSQL tables and views over TCP or a local Unix socket, Snowflake tables ([snowflake.md](snowflake.md)), files in Azure, S3 and GCS object storage | SQL text, Azure SQL / MSSQL / OneLake, other database servers, general Snowflake pushdown and execution, Spark, XML, arbitrary text, other remote stores. The PyPI wheels have no Snowflake connector. |
+| Inputs | Supported local files: UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays), NDJSON, CSV with an explicit dialect, XLSX with a sheet, named range or table and its header row, one table of a SQLite database file ([sqlite.md](sqlite.md)). Experimental: the words, lines and blocks of a PDF file that has text ([pdf.md](pdf.md)), Parquet and Arrow IPC, Python tables and dataframes via `arrow_table`, PostgreSQL tables and views over TCP or a local Unix socket, Snowflake tables ([snowflake.md](snowflake.md)), files in Azure, S3 and GCS object storage | SQL text, Azure SQL / MSSQL / OneLake, other database servers, general Snowflake pushdown and execution, Spark, XML, arbitrary text, other remote stores. The PyPI wheels have no Snowflake connector. |
 | Execution | One local executor; an index of the keys finds lookup candidate pairs within `engine_bytes`; an output's anchor eligibility can run inside PostgreSQL under an explicit placement policy, and lookup keys can be sent to a PostgreSQL target when the policy permits a transfer | Other pushdown, remote staging, other transfers |
 | Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date, timestamp (held in UTC, with an explicit time zone for a source that states none) | Floating point |
 | Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), `divide(left, right, scale, rounding, on_zero)` (the exact quotient rounded once), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`, `half_away_from_zero`), rate validity, text operations (`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad`, `join_text`), date and timestamp parts, truncation and arithmetic; regular-expression match, extract and replace | Working days, user-defined functions, Python callbacks |
@@ -100,7 +100,8 @@ Unsupported bindings and operations fail with a diagnostic (`UNSUPPORTED_OPERATI
 Bound explanations and run source-read records report each adapter's capabilities.
 File adapters give typed reads (local files, or cloud object URIs when allowed by policy) with bounded materialization and no pushdown. JSON projections of the same exact file path share one immutable
 snapshot when any of them declares `each`. The run charges its encoded bytes
-once, on the deepest projection, and lists the other projections in `shared_read`. The SQLite adapter adds a snapshot of the bytes
+once, on the deepest projection, and lists the other projections in `shared_read`. A PDF that several sources read is
+read once, and its bytes count for the first of them ([PDF sources](pdf.md#several-files)). The SQLite adapter adds a snapshot of the bytes
 read into the local executor. PostgreSQL supports anchor eligibility pushdown and lookup key transfer over a read-only repeatable-read transaction. Run fingerprints identify the bytes actually read. Schema-only
 JSON validation scans borrowed document spans to locate headers and the declared
 array without decoding its records; it still reads the encoded document.
@@ -157,7 +158,9 @@ The policy sets allowed read and output roots and admission limits. When limits 
 | `transfer_keys` | 10,000 | Key values one transfer may send to a PostgreSQL lookup target (see [PostgreSQL sources](#postgresql-sources) and [slice 5](spec/slice-5.md)); never more than 32,766 |
 | `connect_timeout_secs` | 15 s (optional) | Connection timeout for remote database and cloud adapters (minimum 1 s) |
 | `statement_timeout_secs` | 60 s (optional) | Statement or request timeout for remote database and cloud adapters (minimum 1 s) |
-
+| `pdf_pages` | 100,000 (optional) | Pages of one PDF file |
+| `pdf_stream_bytes` | 256 MiB (optional) | What the tables of one PDF file unpack to, and by itself what each page takes to draw. See [PDF sources](pdf.md#limits) |
+| `pdf_tokens` | 250,000 (optional) | Bytes of text that one page of a PDF shows |
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Sources are read into columns, lookup keys matched across dynamically partitioned buckets (`key_partitions.rs`), output lines built, and groups reduced on worker threads, up to six for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 
@@ -381,7 +384,7 @@ A bundle run stages its files in a sibling directory of the destination, named `
 
 - `cargo build --locked` builds the crate from the committed `Cargo.lock`. The toolchain is Rust 1.94.0, pinned in `rust-toolchain.toml`.
 - The Python sdist (`maturin sdist`) contains the Rust sources, `Cargo.toml` and `Cargo.lock`, so building from it needs Rust 1.94.0, a C compiler, and maturin 1.16.0 as the PEP 517 backend.
-- Release wheels are built separately for CPython 3.12 to 3.15 (`cp312` to `cp315`) by `scripts/ci/build-wheels.sh` (which runs `maturin build --locked --release --features python` internally), linking PyO3 0.30.1. Local source builds via `pyproject.toml` (`uv pip install .`, `pip install .`, or `maturin build`) default to `features = ["python-abi3", "snowflake"]`, producing a `cp312-abi3` wheel for CPython 3.12 to 3.15 with Snowflake support enabled.
+- Release wheels are built separately for CPython 3.12 to 3.15 (`cp312` to `cp315`) by `scripts/ci/build-wheels.sh` (which runs `maturin build --locked --release --features python,pdf` internally), linking PyO3 0.30.1. Local source builds via `pyproject.toml` (`uv pip install .`, `pip install .`, or `maturin build`) default to `features = ["python-abi3", "snowflake", "pdf"]`, producing a `cp312-abi3` wheel for CPython 3.12 to 3.15 with Snowflake and PDF support enabled.
 
 The Linux wheels are built in a pinned manylinux_2_28 image and audited with auditwheel.
 Local checks build and test the x86_64 ones, and a workflow started by hand builds and

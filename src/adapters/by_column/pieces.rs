@@ -22,6 +22,8 @@ pub(super) struct Scanned {
     /// The values that failed, by the position of the record in the piece.
     pub(super) failures: ValueFailures<usize>,
     pub(super) stop: Option<Stop>,
+    /// How a library panicked that decoded the piece, with a `stop` that says so.
+    pub(super) panic: Option<Panic>,
 }
 
 impl Scanned {
@@ -65,7 +67,7 @@ impl Failure {
             usable: scanned.usable,
             failures: scanned.failures,
             stop: scanned.stop.map(|stop| stop(0)),
-            panic: None,
+            panic: scanned.panic,
         })
     }
 }
@@ -88,6 +90,7 @@ pub(super) fn in_order(
         all.usable += scanned.usable;
         all.failures.append(scanned.failures, rows);
         all.stop = scanned.stop.map(|stop| stop(elements));
+        all.panic = scanned.panic;
         rows += part.files.iter().map(|file| file.rows).sum::<usize>();
         let own = part.files.iter().map(|file| u64::from(file.elements));
         elements += own.sum::<u64>();

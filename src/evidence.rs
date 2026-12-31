@@ -4,7 +4,7 @@
 use crate::{
     engine::RowStatus,
     held::Held,
-    model::{Cardinality, Row, SourceReference, Value},
+    model::{Cardinality, FieldLocations, Row, SourceReference, Value},
     record::FieldMap,
 };
 use serde::Serialize;
@@ -43,6 +43,8 @@ impl<'a> Reference<'a> {
 
 #[derive(Serialize)]
 pub(crate) struct Observation<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field_locations: Option<&'a FieldLocations>,
     fields: &'a FieldMap<Value>,
     raw: &'a FieldMap<Json>,
     reference: Reference<'a>,
@@ -51,6 +53,7 @@ pub(crate) struct Observation<'a> {
 impl<'a> From<&'a Row> for Observation<'a> {
     fn from(row: &'a Row) -> Self {
         Self {
+            field_locations: row.field_locations.as_ref(),
             fields: &row.fields,
             raw: &row.raw,
             reference: (&row.reference).into(),
@@ -73,6 +76,8 @@ pub(crate) struct Candidate<'a> {
     pub(crate) candidate: Reference<'a>,
     pub(crate) candidate_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) field_locations: Option<&'a FieldLocations>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fields: Option<&'a FieldMap<Value>>,
     pub(crate) original: &'a FieldMap<Json>,
     pub(crate) output: &'a str,
@@ -84,6 +89,8 @@ pub(crate) struct Candidate<'a> {
 #[derive(Serialize)]
 pub(crate) struct Detail<'a> {
     pub(crate) detail: Reference<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) field_locations: Option<&'a FieldLocations>,
     pub(crate) original: &'a FieldMap<Json>,
     pub(crate) output: &'a str,
     pub(crate) parent: Reference<'a>,
@@ -144,6 +151,8 @@ pub(crate) struct Primary<'a> {
     /// The output's final filter left this line out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) excluded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) field_locations: Option<&'a FieldLocations>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) group: Option<BTreeMap<String, Json>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,6 +220,7 @@ mod tests {
             .into(),
             reference,
             raw: serde_json::from_value(raw).unwrap(),
+            field_locations: None,
         };
         let compact = serde_json::json!({
             "candidate": row, "output": "test",

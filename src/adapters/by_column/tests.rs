@@ -4,6 +4,8 @@ mod csv;
 mod cuts;
 mod databases;
 mod json;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod sheets;
 
 use super::super::{

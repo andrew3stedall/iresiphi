@@ -11,6 +11,7 @@ mod column_rows;
 mod columnar;
 mod columnar_ipc;
 mod contents;
+mod contents_pages;
 mod contents_table;
 mod csv;
 mod csv_settings;
@@ -24,6 +25,7 @@ mod loading;
 mod materialize;
 mod ndjson;
 mod parquet_int96;
+mod pdf_settings;
 mod postgres;
 #[cfg(test)]
 mod reader_cases;
@@ -43,8 +45,10 @@ mod xlsx_values;
 #[cfg(test)]
 pub(crate) use column_rows::in_columns;
 pub use contents::{Contents, inspect, inspect_with_cancel};
+pub use contents_pages::{PageContent, PageGroup, PdfPages};
 pub use contents_table::{ColumnContents, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
+pub(crate) use pdf_settings::check_pdf_binding;
 pub use readings::{Nearly, Reading, Stored};
 pub use schemas::{inspect_schemas, inspect_schemas_with_cancel};
 pub use values::plain_value;

@@ -10,6 +10,7 @@ use crate::adapters::{
     leave_out::LEAVE_OUT,
     loading::{Load, Outcome},
     micros,
+    pdf_settings::{PdfMode, pdf_settings},
     schemas::UnreadNames,
     tag_source,
     values::projected_names,
@@ -149,6 +150,12 @@ impl<'a, 'r> Reading<'a, 'r> {
         done: &Outcomes,
     ) {
         let (source, binding) = self.group.sources[at];
+        let held = table.map_or(0, |(table, _)| table.held_bytes());
+        if held > self.reader.policy.limits.retained_bytes {
+            // With fewer threads, what is wrong may not have been reached for lack of room.
+            lock(done).insert(source.id.clone(), self.without_room(source));
+            return;
+        }
         let error = match (failure.stop, table) {
             (Some(error), _) => *error,
             (None, Some((table, first))) => {
@@ -162,7 +169,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let error = tag_source(in_file(error, &binding.path, file + 1), &source.id);
         let outcome = Outcome {
             files: self.uses(at, &files[..=file]),
-            held: table.map_or(0, |(table, _)| table.held_bytes()),
+            held,
             load: Err(error),
             panic: failure.panic,
         };
@@ -183,6 +190,17 @@ impl<'a, 'r> Reading<'a, 'r> {
             Layout::Arrays => ("record:".to_owned(), 0),
             // Each record of a table has a number of its own.
             Layout::Tables => ("rowid:".to_owned(), 0),
+            // Each page numbers its words, lines and blocks itself.
+            Layout::Pdf => {
+                // A binding that says something wrong has no records.
+                let settings = pdf_settings(self.group.sources[at].1);
+                let mode = settings.map_or(PdfMode::Words, |settings| settings.mode);
+                return Steps {
+                    before: vec!["page:".to_owned(), mode.step().to_owned()],
+                    first: 1,
+                    is_signed: false,
+                };
+            }
             Layout::Json(_) => return self.steps_of_documents(at),
         };
         Steps {

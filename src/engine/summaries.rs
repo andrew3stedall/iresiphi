@@ -158,6 +158,8 @@ impl<'a> Reader<'_, 'a> {
                     .collect()
             });
             let record = evidence::Primary {
+                // Its rows come from an output, and not from a page.
+                field_locations: None,
                 aggregate_inputs: inputs,
                 allocations: None,
                 duplicates: vec![],

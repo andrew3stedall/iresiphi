@@ -350,6 +350,7 @@ The Python and TypeScript API references live in separate locations. Each docume
 - [Trace a result back to its inputs](docs/reconciliation.md) through the evidence a run records.
 - [Dataset modeling guide](docs/modeling.md) explains grain, relationships and status in three scenarios.
 - [Explicit populations and allocation](docs/allocation.md) explains calendar-month populations, completeness and conservation-checked allocation.
+- [PDF sources](docs/pdf.md) covers reading the words, lines and blocks of PDF files (experimental).
 - [SQLite sources](docs/sqlite.md) covers reading ordinary rowid tables from SQLite files.
 - [Support matrix](docs/support.md) states what the release supports and how each claim is checked; the [preview guide](docs/preview.md) describes every feature and limit.
 - [Recipe documents and builders](docs/builders.md) is for writing the `.iresiphi` document directly from Python dictionaries.

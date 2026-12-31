@@ -16,6 +16,8 @@ mod json;
 mod large_files;
 mod one_by_one;
 mod pages;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod pieces;
 mod scan;
 mod shared_texts;
@@ -24,6 +26,9 @@ mod tables;
 mod takes;
 mod workbook;
 mod xml_text;
+
+#[cfg(feature = "pdf")]
+pub(super) use pdf::look as look_at_pdf;
 
 use super::{
     bindings::{binding_identity, check_settings},
@@ -37,7 +42,7 @@ use super::{
     micros,
     ndjson::source_of_lines,
     schemas::UnreadNames,
-    snapshots::{document_keys, nested_owners},
+    snapshots::{document_keys, nested_owners, pdf_keys},
     sqlite, tag_source,
     xlsx_settings::{XlsxSettings, xlsx_settings},
 };
@@ -162,6 +167,8 @@ enum Layout {
     Arrays,
     /// The file is a database, and says it too.
     Tables,
+    /// The text on its pages has the same columns in every file.
+    Pdf,
 }
 
 /// Why a source cannot read JSON as it is bound.
@@ -187,6 +194,7 @@ impl Layout {
             Adapter::Xlsx => Some(Self::Sheet(xlsx_settings(source, binding))),
             Adapter::Parquet | Adapter::Arrow => Some(Self::Arrays),
             Adapter::Sqlite => Some(Self::Tables),
+            Adapter::Pdf => Some(Self::Pdf),
             Adapter::Postgres | Adapter::Snowflake => None,
         }
     }
@@ -200,7 +208,7 @@ impl Group<'_> {
     /// Whether each file is shared out by itself, however small it is.
     fn shares_every_file(&self) -> bool {
         match &self.layout {
-            Layout::Sheet(_) | Layout::Arrays | Layout::Tables => true,
+            Layout::Sheet(_) | Layout::Arrays | Layout::Tables | Layout::Pdf => true,
             // Its text needs room of its own. With a wrong binding, that is what is found
             // first.
             Layout::Csv(dialect, _) => !dialect.as_ref().is_ok_and(|own| !own.converted),
@@ -237,6 +245,17 @@ impl Group<'_> {
     /// Whether the bytes of a file count once for all sources of the group.
     fn shares_bytes(&self) -> bool {
         self.owners.iter().any(Option::is_some)
+    }
+
+    /// Whether the bytes of the PDF at a position count for this group, and not for the one of
+    /// an earlier source. Those of other files are looked at once a source is counted.
+    fn counts_bytes(&self, file: usize) -> bool {
+        let is_own = |owner| owner == self.sources[0].0.id;
+        !self.is_pdf() || self.owners[file].is_none_or(is_own)
+    }
+
+    fn is_pdf(&self) -> bool {
+        matches!(self.layout, Layout::Pdf)
     }
 
     /// Whether several sources read a file of the group as one document.
@@ -279,6 +298,8 @@ impl Group<'_> {
 /// at all to `done`.
 fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -> Vec<Group<'a>> {
     let owners = nested_owners(reader.recipe, reader.bindings);
+    // Each PDF is read once, and counts for the first source that reads it.
+    let mut pdf_owners = BTreeMap::new();
     let mut groups: Vec<Group<'a>> = Vec::new();
     for source in &reader.recipe.sources {
         let binding = &reader.bindings[&source.id];
@@ -317,7 +338,15 @@ fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -
                     Adapter::Sqlite => Some(source.id.as_str()),
                     _ => Some(of_document?.id.as_str()),
                 };
-                let owners: Vec<_> = owners.map(owner).collect();
+                let owners: Vec<_> = match binding.adapter {
+                    Adapter::Pdf => {
+                        let keys = pdf_keys(binding).into_iter();
+                        let own = || source.id.as_str();
+                        keys.map(|key| Some(*pdf_owners.entry(key).or_insert_with(own)))
+                            .collect()
+                    }
+                    _ => owners.map(owner).collect(),
+                };
                 groups.push(Group {
                     adapter: binding.adapter,
                     skips: vec![false; owners.len()],
@@ -370,7 +399,7 @@ fn written<'a>(
         // It has formats of its own.
         Layout::Csv(..) => Formats::default(),
         // What is wrong with them is said once the first file is open.
-        Layout::Arrays | Layout::Tables | Layout::Sheet(_) => {
+        Layout::Arrays | Layout::Tables | Layout::Sheet(_) | Layout::Pdf => {
             Formats::from_binding(source, binding).unwrap_or_default()
         }
     };
@@ -432,7 +461,9 @@ fn read_groups(
     let remote = groups
         .iter()
         .any(|group| group.files.iter().any(|file| cloud_uri(file).is_some()));
-    let threads = if remote {
+    // A few bytes can draw many pages.
+    let has_pdf = groups.iter().any(Group::is_pdf);
+    let threads = if remote || has_pdf {
         threads
     } else {
         threads.min(worth.saturating_add(1))
@@ -462,11 +493,16 @@ fn read_groups(
     let mut before = 0;
     let all = groups.iter().zip(&wanted).zip(&jobs);
     let readings = all.map(|((group, wanted), jobs)| {
-        let sizes_of_files: Vec<_> = group.sizes.iter().map(|size| *size as usize).collect();
+        let sizes_of_files = group.sizes.iter().enumerate();
+        let sizes_of_files = sizes_of_files.map(|(file, size)| match group.counts_bytes(file) {
+            true => *size as usize,
+            false => 0,
+        });
+        let sizes_of_files: Vec<_> = sizes_of_files.collect();
         let own = sizes_of_files.iter().sum::<usize>();
         let progress = Progress::new(sizes_of_files, before, limits);
         // Where the bytes count for one of several sources, others can be counted first.
-        if !group.shares_bytes() {
+        if group.is_pdf() || !group.shares_bytes() {
             before = before.saturating_add(own);
         }
         Reading {
@@ -492,11 +528,16 @@ fn read_groups(
     // finish at about the same time. One thread has to expand a workbook.
     readings.sort_by_key(|reading| {
         let largest = reading.jobs.iter().map(|job| job.bytes).max();
+        // Those of PDF files stay in the order of the recipe.
+        let largest = largest.filter(|_| !reading.group.is_pdf());
         (!reading.group.is_sheet(), Reverse(largest))
     });
     let done = Mutex::new(done);
     crate::parallel::crew(threads, |crew| {
-        for reading in &readings {
+        // Their pages take the longest for their size.
+        #[cfg(feature = "pdf")]
+        pdf::begin(crew, readings.iter().filter(|r| r.group.is_pdf()), &done);
+        for reading in readings.iter().filter(|r| !r.group.is_pdf()) {
             reading.begin(crew, &done);
         }
     });
@@ -649,8 +690,9 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<'a, 'r> Reading<'a, 'r> {
-    fn begin(&'a self, crew: &Crew<'a>, done: &'a Outcomes) {
-        let gather = Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
+    /// Takes what each job reads, and puts it together.
+    fn gather(&'a self, done: &'a Outcomes) -> Arc<Gather<'a, Read<Done>>> {
+        Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
             let mut all = Vec::with_capacity(read.len());
             for one in read {
                 let is_wrong = one.as_ref().is_ok_and(|one| !one.failures.is_empty());
@@ -667,7 +709,11 @@ impl<'a, 'r> Reading<'a, 'r> {
                 }
             }
             self.join(crew, all, done);
-        });
+        })
+    }
+
+    fn begin(&'a self, crew: &Crew<'a>, done: &'a Outcomes) {
+        let gather = self.gather(done);
         for (at, job) in self.jobs.iter().enumerate() {
             let gather = Arc::clone(&gather);
             let files = job.files.clone();
@@ -720,6 +766,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     && Formats::from_binding(source, binding).is_ok(),
             }),
             Layout::Tables => Reader::Tables,
+            Layout::Pdf => unreachable!("each of these files is read once for all sources"),
         })
     }
 
@@ -875,15 +922,19 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Say that a source cannot be read whole, because the files before some of it are beyond
     /// a limit already.
     fn no_room(&self, done: &Outcomes) {
-        let sizes = self.progress.sizes();
         for (source, _) in &self.group.sources {
-            let outcome = Outcome {
-                files: sizes.iter().map(|size| FileUse::of_input(*size)).collect(),
-                held: usize::MAX,
-                load: Err(tag_source(no_room(), &source.id)),
-                panic: None,
-            };
-            lock(done).insert(source.id.clone(), outcome);
+            lock(done).insert(source.id.clone(), self.without_room(source));
+        }
+    }
+
+    /// What a source comes to that takes more than a limit leaves room for.
+    fn without_room(&self, source: &Source) -> Outcome {
+        let sizes = self.progress.sizes();
+        Outcome {
+            files: sizes.iter().map(|size| FileUse::of_input(*size)).collect(),
+            held: usize::MAX,
+            load: Err(tag_source(no_room(), &source.id)),
+            panic: None,
         }
     }
 

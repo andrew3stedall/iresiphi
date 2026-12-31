@@ -45,13 +45,13 @@ iresiphi.inspect(file: dict, *, key: str | list[str] = (), policy: dict | None =
 
 ### Arguments
 
-- **`file`** *(required)*: What [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory). Its options apply, such as `header_row` and `leave_out`. Without a `sheet`/`range` or `table`, every sheet or table is read. A list of files is reported as one source.
+- **`file`** *(required)*: What [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory). Its options apply, such as `header_row` and `leave_out`. Without a `sheet`/`range` or `table`, every sheet or table is read. A list of files is reported as one source.
 - **`key`** *(optional)*: A column, or a list of them, to check for telling the rows apart.
 - **`policy`** *(optional)*: From [`policy`](../builders/runtime-bindings-policy.md#policy). Without roots, only `file` may be read. `diagnostic_values=True` adds `samples` to each column.
 
 ### Returns
 
-A `dict` with `adapter`, the number of `files`, and `tables`. Each table is something a source can be read from:
+A `dict` with `adapter`, the number of `files`, and `tables`. For PDF files it also has `pages`, which says [what the pages are](../../pdf.md#see-what-a-file-has): how large, and whether each has text or only images. Each table is something a source can be read from:
 
 | Key | Meaning |
 | --- | --- |
@@ -69,11 +69,11 @@ Each column has:
 | `name` | The column's name, or its JSON pointer from the record. |
 | `reads_as` | Every type that reads all values, the likeliest first. Beside `type` are the options the file then needs: `date_format`, `number_format`, `excel_dates` or `decimal_quantization`. Types are named as in a recipe document: `string` is [`text`](../writing/records-and-sources.md) and `int64` is `integer`. |
 | `nearly` | A type that reads at least four in five values, when only text reads all: how many `others` there are, and their first `places`. |
-| `stored` | How many values the file stores as text, numbers, dates and so on. Not given for CSV. |
+| `stored` | How many values the file stores as text, numbers, dates and so on. Not given for CSV and PDF. |
 | `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
 | `samples` | The first three different values, where the policy allows them. |
 
-The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS` and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
+The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ` and `PAGES_NOT_LISTED` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
 
 ### Usage Notes
 
@@ -113,7 +113,7 @@ iresiphi.plan(recipe: Recipe, bindings: dict, policy: dict | None = None) -> Pip
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
+- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 
 ### Returns
@@ -254,7 +254,7 @@ iresiphi.run(
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
+- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: [`CancellationToken`](../classes/cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: New directory path for writing a committed bundle. Omit (`None`) to collect results in memory.

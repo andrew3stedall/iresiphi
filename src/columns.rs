@@ -22,7 +22,9 @@ mod vectors;
 pub(crate) use building::{Building, GrowingDecimals};
 pub(crate) use cell_numbers::FromNumber;
 pub(crate) use filling::{Filling, Part, apart};
-pub(crate) use places::{FilePlaces, FileReference, Nest, Numbered, Places, Steps};
+pub(crate) use places::{
+    FilePlaces, FileReference, Nest, Numbered, PageUnits, Places, Region, Steps,
+};
 pub(crate) use sheets::{DateSystem, FormulaTexts, Formulas, SheetColumn};
 pub(crate) use sizes::digits;
 pub(crate) use spans::{Span, Spans};
@@ -549,7 +551,16 @@ impl Table {
                     .map(|column| column.original(index, number, formulas))
                     .collect(),
             ),
+            field_locations: self.field_locations(index),
         }
+    }
+
+    /// Where on its page record `index` is, for each of its fields. All of them come from
+    /// the same place.
+    fn field_locations(&self, index: usize) -> Option<FieldLocations> {
+        let place: Arc<[FieldLocation]> = Arc::new([self.places.region(index)?.describe()]);
+        let places = vec![place; self.names.len()];
+        Some(FieldMap::from_values(self.names.clone(), places))
     }
 
     /// The values of record `index`.

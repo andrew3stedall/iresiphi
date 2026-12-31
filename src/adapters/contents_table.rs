@@ -44,7 +44,7 @@ pub struct ColumnContents {
     /// A type that reads most values, when only text reads all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nearly: Option<Nearly>,
-    /// How many values are stored each way. Every value of a CSV file is text.
+    /// How many values are stored each way. Every value of a CSV or PDF file is text.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub stored: BTreeMap<Stored, usize>,
     /// Rows where the column holds nothing.
@@ -421,7 +421,7 @@ pub(super) fn finish(mut tables: Vec<Table>, files: usize) -> Result<Vec<TableCo
         let columns = table.columns.iter().map(|column| {
             let (reads_as, nearly) = column.readings.finish();
             let stored = match table.adapter {
-                Adapter::Csv => BTreeMap::new(),
+                Adapter::Csv | Adapter::Pdf => BTreeMap::new(),
                 _ => column.readings.stored().clone(),
             };
             ColumnContents {

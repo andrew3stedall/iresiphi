@@ -18,7 +18,8 @@ NO_ARROW = "columnar dataframe coverage requires PyArrow"
 NO_PANDAS, NO_POLARS = (f"{name} frame coverage requires PyArrow and {name}" for name in ("pandas", "polars"))
 NO_SERVER = "set IRESIPHI_TEST_POSTGRES_SOCKET to the fixture server socket"
 TESTS = ["python_files.Files.test_each_file_type", "python_files.Files.test_an_xlsx_sheet",
-         "python_sqlite.Sqlite.test_a_table", "python_quickstart.Quickstart.test_the_guide_shows_exactly_what_it_prints",
+         "python_sqlite.Sqlite.test_a_table", "python_pdf.Pdf.test_words_parity",
+         "python_quickstart.Quickstart.test_the_guide_shows_exactly_what_it_prints",
          "python_quickstart.Quickstart.test_it_prints_the_same_without_git_or_with_unusual_git_settings"]
 
 

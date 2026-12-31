@@ -1,0 +1,145 @@
+"""Words of a PDF through the Python API, compared with what Rust and Node read.
+
+`tests/pdf_parity.rs` makes the file and the results that are compared here."""
+import json
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import iresiphi as rsp
+
+FIXTURES = Path(__file__).resolve().parent / 'fixtures'
+PDF = FIXTURES / 'pdf_words.pdf'
+GOLDEN = json.loads((FIXTURES / 'pdf_words.parity.json').read_text(encoding='utf-8'))
+INSPECTED = json.loads((FIXTURES / 'pdf_inspect.parity.json').read_text(encoding='utf-8'))
+KINDS = {'int64': int, 'decimal': Decimal, 'string': str}
+
+
+def words(**settings):
+    return rsp.pdf(PDF, **{'mode': 'words', 'ocr': 'never', **settings})
+
+
+def run(binding, **policy):
+    recipe = rsp.Recipe(GOLDEN['canonical_json'])
+    policy = rsp.policy(evidence='full', **policy)
+    return rsp.run(recipe, {'words': binding, 'others': words()}, policy)
+
+
+def plain(row):
+    """A row of the shared results as Python values."""
+    def value(tagged):
+        return KINDS[tagged['kind']](tagged['value']) if tagged['kind'] != 'null' else None
+    return {name: value(tagged) for name, tagged in row.items()}
+
+
+def placed(records, reference):
+    return [{**{name: record[reference][name] for name in ('source', 'location', 'fingerprint')},
+             'field_locations': record['field_locations']} for record in records]
+
+
+class Pdf(unittest.TestCase):
+    def test_the_helper_writes_the_binding(self):
+        settings = {'mode': 'words', 'ocr': 'never', 'field_bboxes': True, 'units': 'points'}
+        self.assertEqual(words(), {'path': str(PDF), 'adapter': 'pdf', 'settings': settings})
+        self.assertEqual(words(field_bboxes=False)['settings'], {**settings, 'field_bboxes': False})
+        self.assertEqual(words(units='normalized')['settings'], {**settings, 'units': 'normalized'})
+        self.assertTrue(Path(rsp.pdf('a.pdf', mode='words', ocr='never')['path']).is_absolute())
+        for left_out in ({'mode': 'words'}, {'ocr': 'never'}):
+            with self.assertRaises(TypeError):
+                rsp.pdf('a.pdf', **left_out)
+
+    def test_a_list_of_files_is_one_source(self):
+        class Word(rsp.Record, identity=['file', 'page', 'word_id']):
+            file = rsp.integer()
+            page = rsp.integer()
+            word_id = rsp.integer()
+            text = rsp.text()
+
+        source = rsp.source('words', Word)
+        columns = {'file': source.file, 'page': source.page, 'text': source.text}
+        recipe = rsp.recipe('several', rsp.output('found', one_row_per=source, columns=columns))
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder).resolve() / 'copy.pdf'
+            copy.write_bytes(PDF.read_bytes())
+            binding = rsp.pdf([PDF, copy], mode='words', ocr='never')
+            self.assertEqual(binding['path'], [str(PDF), str(copy)])
+            with rsp.run(recipe, {'words': binding}, rsp.policy(evidence='full')) as result:
+                rows, evidence = list(result.rows('found')), list(result.evidence())
+        half = len(rows) // 2
+        self.assertEqual([row['file'] for row in rows], [1] * half + [2] * half)
+        self.assertEqual([{**row, 'file': 1} for row in rows[half:]], rows[:half])
+        self.assertEqual(evidence[half]['source']['location'], 'file:2 page:1 word:1')
+
+    def test_words_parity(self):
+        recipe = rsp.Recipe(GOLDEN['canonical_json'])
+        self.assertEqual((recipe.hash, recipe.canonical_json()), (GOLDEN['recipe_hash'], GOLDEN['canonical_json']))
+        with run(words()) as result:
+            self.assertEqual(result.status, GOLDEN['status'])
+            rows = list(result.rows('words_found'))
+            self.assertEqual(rows, [plain(row) for row in GOLDEN['rows']])
+            # `1.10 == 1.1`, but only one of them is what the page says.
+            self.assertEqual([str(row['x1']) for row in rows],
+                             [row['x1']['value'] for row in GOLDEN['rows']])
+            self.assertEqual((type(rows[0]['page']), type(rows[0]['x0'])), (int, Decimal))
+            self.assertEqual(result.manifest['output_schema']['words_found']['columns'], GOLDEN['schema'])
+            self.assertEqual(result.manifest['sources']['words']['formats'], GOLDEN['formats'])
+            self.assertEqual(placed(result.evidence(), 'source'), GOLDEN['primary'])
+            self.assertEqual(placed(result.evidence('candidate'), 'candidate'), GOLDEN['candidate'])
+            names = ('code', 'severity', 'subject', 'affected_count')
+            self.assertEqual([{name: each[name] for name in names} for each in result.diagnostics],
+                             GOLDEN['diagnostics'])
+
+    def test_places_can_be_left_out(self):
+        with run(words(field_bboxes=False)) as result:
+            self.assertEqual(list(result.rows('words_found')), [plain(row) for row in GOLDEN['rows']])
+            self.assertFalse(any('field_locations' in record for record in result.evidence()))
+
+    def test_places_can_be_parts_of_the_page(self):
+        golden = GOLDEN['normalized']
+        with run(words(units='normalized')) as result:
+            self.assertEqual(list(result.rows('words_found')), [plain(row) for row in golden['rows']])
+            self.assertEqual(result.evidence()[0]['field_locations'], golden['field_locations'])
+            self.assertEqual(result.manifest['sources']['words']['formats'], golden['formats'])
+
+    def test_a_record_can_be_a_line_or_block(self):
+        self.assertEqual(set(GOLDEN['modes']), {'lines', 'blocks'})
+        for mode, golden in GOLDEN['modes'].items():
+            recipe = rsp.Recipe(golden['canonical_json'])
+            with rsp.run(recipe, {'words': words(mode=mode)}, rsp.policy(evidence='full')) as result:
+                self.assertEqual(list(result.rows('texts')), [plain(row) for row in golden['rows']])
+                self.assertEqual(placed(result.evidence(), 'source'), golden['primary'])
+
+    def failure(self, binding, **policy):
+        with self.assertRaises(rsp.IresiphiError) as raised:
+            run(binding, **policy)
+        return {name: raised.exception.record[name] for name in ('code', 'phase', 'message', 'remediation')}
+
+    def test_errors_parity(self):
+        without_ocr = words()
+        del without_ocr['settings']['ocr']
+        self.assertEqual(self.failure(without_ocr), GOLDEN['errors']['ocr_left_out'])
+        self.assertEqual(self.failure(words(ocr='auto')), GOLDEN['errors']['ocr_auto'])
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory).resolve() / 'cut_off.pdf'
+            file.write_bytes(PDF.read_bytes()[:GOLDEN['cut_off_at']])
+            self.assertEqual(self.failure(rsp.pdf(file, mode='words', ocr='never')), GOLDEN['errors']['cut_off'])
+
+    def test_inspect_says_what_rust_and_node_say(self):
+        for asked in INSPECTED:
+            files = [FIXTURES / name for name in asked['files']]
+            policy = rsp.policy(diagnostic_values=asked['diagnostic_values'])
+            contents = rsp.inspect(rsp.pdf(files, mode=asked['mode'], ocr='never'), key=asked['key'], policy=policy)
+            self.assertEqual(contents, asked['contents'])
+
+    def test_a_limit_can_be_set(self):
+        for limit in ('pdf_pages', 'pdf_stream_bytes', 'pdf_tokens'):
+            failure = self.failure(words(), limits={limit: 1})
+            self.assertEqual(failure['code'], 'RESOURCE_LIMIT')
+            self.assertTrue(failure['message'].endswith(f'limits.{limit}'), failure['message'])
+            self.assertEqual(run(words(), limits={limit: 100_000}).manifest['limits'][limit], 100_000)
+        self.assertNotIn('pdf_pages', run(words()).manifest['limits'])
+
+
+if __name__ == '__main__':
+    unittest.main()

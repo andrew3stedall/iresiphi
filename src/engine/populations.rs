@@ -66,6 +66,7 @@ impl Members {
                 location: format!("{} {}={period}", recipient.reference.location, self.field),
             },
             raw: crate::record::FieldMap::new(),
+            field_locations: recipient.field_locations.clone(),
         }
     }
     /// Member `n` with its original values (its recipient's reference and

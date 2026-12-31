@@ -137,11 +137,11 @@ test('unsafe whole numbers are refused on every use without private names', asyn
 });
 
 test('each file helper checks option names without showing values', () => {
-  for (const name of ['json', 'ndjson', 'csv', 'xlsx', 'parquet', 'arrow', 'sqlite', 'postgres', 'snowflake']) {
-    const typo = name === 'snowflake' ? 'tabl' : 'timezon';
+  for (const name of ['json', 'ndjson', 'csv', 'xlsx', 'parquet', 'arrow', 'sqlite', 'pdf', 'postgres', 'snowflake']) {
+    const [typo, option] = {snowflake: ['tabl', 'table'], pdf: ['fieldBbox', 'fieldBboxes']}[name] ?? ['timezon', 'timezone'];
     assert.throws(() => rsp[name]('x', {[typo]: 'secret'}), error =>
       error instanceof rsp.IresiphiError && error.code === 'INVALID_BINDING' &&
-      error.message.includes(typo === 'tabl' ? 'table' : 'timezone') && !error.message.includes('secret') &&
+      error.message.includes(`Did you mean ${option}?`) && !error.message.includes('secret') &&
       error.remediation.startsWith('Use only these options: '));
   }
 });

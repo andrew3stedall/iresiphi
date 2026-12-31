@@ -1,4 +1,4 @@
-import {Recipe, run, inspect, load, csv, json, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
+import {Recipe, run, inspect, load, csv, json, pdf, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
 async function example(document: string) {
   const recipe = new Recipe(document);
   const hash: string = recipe.hash;
@@ -43,6 +43,28 @@ async function files(recipe: Recipe) {
   csv(new Uint8Array());
   // @ts-expect-error a database is one file
   sqlite(['a.sqlite', 'b.sqlite'], {table: 'orders'});
+  const read = await run(recipe, {words: pdf('a.pdf', {mode: 'words', ocr: 'never', fieldBboxes: false})});
+  const place = read.evidence('candidate')[0].field_locations?.text?.[0];
+  if (place) { const page: bigint = place.page; const [left, , , bottom]: string[] = place.bbox; void [page, left, bottom, place.confidence?.length]; }
+  // @ts-expect-error text in scans is not recognized yet, so this has to be said
+  pdf('a.pdf', {mode: 'words'});
+  // @ts-expect-error text in scans is not recognized yet
+  pdf('a.pdf', {mode: 'words', ocr: 'auto'});
+  pdf('a.pdf', {mode: 'lines', ocr: 'never'});
+  pdf('a.pdf', {mode: 'blocks', ocr: 'never'});
+  // @ts-expect-error a page is no record
+  pdf('a.pdf', {mode: 'pages', ocr: 'never'});
+  // @ts-expect-error what is a record has to be said
+  pdf('a.pdf', {ocr: 'never'});
+  const pages = (await inspect(pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'normalized'}))).pages;
+  const scans: bigint | undefined = pages?.content.only_images;
+  const turned: boolean | undefined = pages?.groups.some(group => group.rotation === 90n && group.content === 'neither');
+  void [scans, turned];
+  // @ts-expect-error places are in points or parts of the page
+  pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'pixels'});
+  // @ts-expect-error there is no such setting
+  pdf('a.pdf', {mode: 'words', ocr: 'never', pages: 1});
+  pdf(['a.pdf'], {mode: 'words', ocr: 'never'});
   // @ts-expect-error rows are not left out by how a text ends
   csv('sales.csv', {leaveOut: {Invoice: {ends_with: 'x'}}});
   // @ts-expect-error a number format has no such rule
