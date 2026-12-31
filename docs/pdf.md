@@ -83,7 +83,7 @@ rsp.pdf("invoice.pdf", mode="table", ocr="never", number_format={"thousands": ",
 
 **Lines divide the cells, unless the binding says otherwise.** There have to be drawn lines, or colored areas, between the columns and between the rows. For a table that is set apart only by space, see [Tables without lines](#tables-without-lines). A table that goes on over several pages is a table on each of them, unless the binding [joins them](#tables-over-several-pages).
 
-Beside its columns, a table has `file`, `page`, `table` and `row`, all `int64`. `table` counts the tables of a page from the top down, also those that are not read. `row` counts the rows of the table with its headings, so the first record is usually row 2. If the table itself has a column with one of these names and the recipe reads that name, the run fails: name the columns with `columns`.
+Beside its columns, a table has `file`, `page`, `table` and `row`, all `int64`. `table` counts the tables of a page from the top down, also those that are not read. `row` counts the rows of the table with its headings, so the first record is usually row 2. If the table itself has a column with one of these names and the recipe reads that name, the run fails: name the columns with a list in `columns`.
 
 A cell without text is null. Texts in one cell are joined with a space, also when they are on several lines.
 
@@ -93,7 +93,8 @@ A cell without text is null. Texts in one cell are joined with a space, also whe
 | --- | --- |
 | `header_row` | The first row with names, from 1, which is the default. Rows above it, such as a title, are not read |
 | `header_rows` | How many rows the names have. 1 by default |
-| `columns` | The names of all columns from the left, in place of `header_row` and `header_rows`. `None` is a column that is not read. All rows are then records. A table with another number of columns is not read |
+| `columns`, as names | How the table writes a name for which the recipe has another, as `{"item": "Item code"}`. So a recipe does not change when its next file is a PDF. The other settings name columns as the table does |
+| `columns`, as a list | The names of all columns from the left, in place of `header_row` and `header_rows`. `None` is a column that is not read. All rows are then records. A table with another number of columns is not read |
 
 With `header_rows=2`, a heading over several columns is joined to those below it, and a heading that covers both rows is one name:
 
@@ -255,7 +256,7 @@ rsp.pdf("invoice.pdf", mode="document", ocr="never", labels={"Bill to": "below"}
         number_format={"thousands": ","})
 ```
 
-To read the table of the same invoice too, give the recipe a second source with `mode="table"`, and look the document up by `file`. The file is read once for both.
+To read the table of the same invoice too, give the recipe a second source with `mode="table"`. Its rows can [have the labels too](#labels-on-the-rows-of-a-table), such as the invoice number to look the invoice up by. The file is read once for both.
 
 Beside its labels, a document has `file`, `page` and `last_page`, all `int64`. The last two are its first and last page.
 
@@ -278,14 +279,39 @@ Beside its labels, a document has `file`, `page` and `last_page`, all `int64`. T
 
 ### Several documents in one file
 
-`starts_at` (`startsAt` in TypeScript) names the label that has another value for each document, such as `starts_at="Invoice number"`. A page with the same value, or without the label, belongs to the document before it. The identity is then `["file", "page"]`, and a line of a table finds its document with a range:
+`starts_at` (`startsAt` in TypeScript) names the label that has another value for each document, such as `starts_at="Invoice number"`. A page with the same value, or without the label, belongs to the document before it. The identity is then `["file", "page"]`, or the number itself. A line of a table finds its document by a [label on its row](#labels-on-the-rows-of-a-table), or with a range:
 
 ```python
 lines.lookup(invoices, on={"file": lines.file},
              when=rsp.in_range(lines.page, invoices.page, invoices.last_page, bounds="inclusive"))
 ```
 
-A table that goes on over pages of several documents must not be [joined](#tables-over-several-pages) by its columns alone: end it with `stop_at`, or its rows have the page of the first document.
+A table that goes on over pages of several documents must not be [joined](#tables-over-several-pages) by its columns alone: end it with `stop_at`, or its rows have the page of the first document. With labels on the rows and `starts_at`, no table is joined to that of another document.
+
+### Labels on the rows of a table
+
+An export as CSV often has the invoice number on every line, and a JSON file has it once, around the lines. In a PDF it stands above the table. A source with `mode="table"` puts such labels on each row, so the same recipe reads all three:
+
+```python
+lines = rsp.source("lines", Line, array="/lines", header={"invoice": "/invoice", "date": "/date"})
+
+rsp.csv("lines.csv")
+rsp.json("invoice.json")
+rsp.pdf("invoice.pdf", mode="table", ocr="never", starts_at="invoice",
+        labels={"invoice": {"text": "Invoice number"}, "date": {"text": "Invoice date"}},
+        columns={"item": "Item code", "amount": "Line total"})
+```
+
+A field is read as a label when the recipe has it in `header`, or when `labels` or `starts_at` names it. Every other field is a column. For CSV and PDF files, the `/` at the start of a name does not count, and neither does `array`. The rules of [labels](#documents-with-labels) hold here too, and `starts_at` is needed when a file has several documents.
+
+**A label repeats on every row, so adding it up is refused** with `GRAIN_VIOLATION`, as for [any value from an outer level](modeling.md). That also holds when only the binding says that the field is a label: `validate`, `explain` and a run with that binding refuse the sum, and the hash of the recipe stays the same. Add up the total due in a source with `mode="document"`.
+
+- `crop`, `within_bbox`, `outside_bbox` and `table_index` say where the table is. Labels are read from the whole of each page in `pages`.
+- The rows of a document wait until it ends, as a label can be on its last page. They count toward `limits.retained_bytes`.
+- A page can only have rows of one document. A table above the label at which another document starts is refused with `INVALID_PDF`, unless the first document has that label below its table too.
+- In the evidence, a label has its place on the page of the row, or else on the first page that has it.
+- The manifest counts in `tables` the `documents`, and the `documents_without_rows`.
+- `inspect` does not show these labels with the tables. Give it a binding with `mode="document"` for them.
 
 ### When a value is missing or not clear
 
@@ -431,4 +457,4 @@ A record is located as `page:2 word:14`, `page:2 line:3`, `page:2 block:1`, `pag
 }
 ```
 
-`bbox` has the left, top, right and bottom edges, as in the columns. For a table it is that of the cell, and of the whole row for `file`, `page`, `table` and `row`. A row that goes over a page break has a place on each page for these, and for the columns with text on both. For a label it is that of its value, with one place for each line and each page that says it. A label without a value has the place where that was looked for. One that is missing has none, and neither do `file`, `page` and `last_page` of a document. Sources that are not PDF files have no `field_locations`.
+`bbox` has the left, top, right and bottom edges, as in the columns. For a table it is that of the cell, and of the whole row for `file`, `page`, `table` and `row`. A row that goes over a page break has a place on each page for these, and for the columns with text on both. For a label it is that of its value, with one place for each line and each page that says it. On a row of a table, it is only that on one page. A label without a value has the place where that was looked for. One that is missing has none, and neither do `file`, `page` and `last_page` of a document. Sources that are not PDF files have no `field_locations`.

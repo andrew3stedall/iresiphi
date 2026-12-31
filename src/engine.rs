@@ -293,9 +293,14 @@ impl ExecutionContext {
             "version, references, types, named paths, grain and capabilities",
         );
         let warnings = report.warnings;
-        let expanded = crate::validation::expand(recipe);
+        // Checked again where the bindings say that some fields repeat.
+        let bound = match crate::validation::as_bound(recipe, bindings) {
+            Ok(bound) => bound,
+            Err(error) => return finish_failed(id, error, started, recipe, policy, &progress),
+        };
+        let expanded = crate::validation::expand(&bound);
         let ran = execute(
-            recipe,
+            &bound,
             &expanded,
             bindings,
             policy,

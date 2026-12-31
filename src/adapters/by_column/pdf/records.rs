@@ -11,9 +11,9 @@ use super::super::one_by_one::{After, OneByOne, Wrong};
 use super::super::pieces::{Failure, Scanned};
 use super::super::takes::{Take, boxed};
 use super::document::Seen;
-use super::documents;
+use super::documents::{self, Document};
 use super::frame::Frame;
-use super::going_on::Going;
+use super::going_on::{Going, Held};
 use super::invalid;
 use super::table_records::{Reads, Tally};
 use super::tables::Found;
@@ -33,14 +33,15 @@ pub(super) struct Wanted {
     pub(super) file: usize,
     /// The most records that the source may have.
     pub(super) most: usize,
-    /// The most bytes that a value may have.
+    /// The most bytes that a value may have, and those that wait together.
     pub(super) longest: usize,
+    pub(super) most_held: usize,
 }
 
 impl Wanted {
     /// How it reads tables, if it does.
     pub(super) fn reads(&self) -> Option<Reads<'_>> {
-        let PdfFields::OfTables(fields) = &self.fields else {
+        let PdfFields::OfTables(fields, _) = &self.fields else {
             return None;
         };
         Some(Reads {
@@ -52,10 +53,13 @@ impl Wanted {
         })
     }
 
-    /// How it reads the labels of documents, if it does.
-    pub(super) fn reads_documents(&self) -> Option<documents::Reads<'_>> {
-        let PdfFields::OfDocuments(fields) = &self.fields else {
-            return None;
+    /// How it reads the labels of documents, if it does: for a record of each, or for the rows
+    /// of their tables.
+    pub(super) fn reads_labels(&self) -> Option<documents::Reads<'_>> {
+        let fields = match &self.fields {
+            PdfFields::OfDocuments(fields) => fields,
+            PdfFields::OfTables(_, labels) => labels.as_ref()?,
+            PdfFields::OfText(_) => return None,
         };
         Some(documents::Reads {
             settings: self.settings.documents.as_ref()?,
@@ -68,7 +72,7 @@ impl Wanted {
 
     /// Whether what it reads of a page depends on the page before.
     pub(super) fn joins(&self) -> bool {
-        self.reads().is_some_and(|reads| reads.joins()) || self.reads_documents().is_some()
+        self.reads().is_some_and(|reads| reads.joins()) || self.reads_labels().is_some()
     }
 
     /// What it finds by itself on the page at a position, before the pages are put together.
@@ -79,26 +83,23 @@ impl Wanted {
         limits: &Limits,
         cancel: &AtomicBool,
     ) -> OfPage {
-        if let Some(reads) = self.reads_documents() {
-            return OfPage::Labels(reads.find(page, seen, limits, cancel));
+        let labels = self.reads_labels();
+        OfPage {
+            labels: labels.map(|reads| reads.find(page, seen, limits, cancel)),
+            tables: (self.reads()).map(|reads| reads.find(seen, limits, cancel)),
         }
-        let reads = self.reads().expect("it reads tables");
-        OfPage::Tables(reads.find(seen, limits, cancel))
     }
 }
 
 /// What a page has for a source that takes the pages one after another.
-pub(super) enum OfPage {
-    Tables(Result<Found>),
-    Labels(Result<documents::OnPage>),
+pub(super) struct OfPage {
+    labels: Option<Result<documents::OnPage>>,
+    tables: Option<Result<Found>>,
 }
 
 impl OfPage {
     pub(super) fn is_err(&self) -> bool {
-        match self {
-            Self::Tables(found) => found.is_err(),
-            Self::Labels(found) => found.is_err(),
-        }
+        matches!(self.labels, Some(Err(_))) || matches!(self.tables, Some(Err(_)))
     }
 }
 
@@ -126,11 +127,13 @@ pub(super) struct Records<'a> {
 
 impl<'a> Records<'a> {
     pub(super) fn new(wanted: &Arc<Wanted>, records: OneByOne<'a, 'a>) -> Self {
+        let has_labels = wanted.reads().is_some() && wanted.reads_labels().is_some();
+        let held = has_labels.then(|| Held::new(wanted.most, wanted.most_held));
         Self {
             wanted: Arc::clone(wanted),
             records,
             tally: Tally::default(),
-            going: Going::default(),
+            going: held.map(Going::holding).unwrap_or_default(),
             documents: documents::Going::default(),
             state: State::Reading,
         }
@@ -183,21 +186,32 @@ impl<'a> Records<'a> {
         limits: &Limits,
         cancel: &AtomicBool,
     ) {
-        match found {
-            OfPage::Tables(found) => self.tables(page, seen, found, limits, cancel),
-            OfPage::Labels(found) => {
-                let wanted = Arc::clone(&self.wanted);
-                if let Some(reads) = wanted.reads_documents() {
-                    let ended =
-                        found.and_then(|found| reads.page(page, found, &mut self.documents));
-                    let added = ended.map_err(boxed).and_then(|ended| match ended {
-                        Some(document) => reads.add(&document, &mut self.records),
-                        None => Ok(()),
-                    });
-                    self.added(added);
-                }
+        let wanted = Arc::clone(&self.wanted);
+        // They say whether the tables of the page are of another document.
+        if let (Some(reads), Some(found)) = (wanted.reads_labels(), found.labels) {
+            let ended = found.and_then(|found| reads.page(page, found, &mut self.documents));
+            let added = ended.map_err(boxed).and_then(|ended| match ended {
+                Some(document) => self.end(&reads, &document),
+                None => Ok(()),
+            });
+            self.added(added);
+            if let Some((top, is_first)) = reads.starts_on(page, &self.documents) {
+                self.going.starts(page, top, is_first);
             }
         }
+        if let (State::Reading, Some(found)) = (&self.state, found.tables) {
+            self.tables(page, seen, found, limits, cancel);
+        }
+    }
+
+    /// Add the record of a document that ends, or those of the rows in it.
+    fn end(&mut self, reads: &documents::Reads<'_>, document: &Document) -> Checked<()> {
+        if self.going.held.is_none() {
+            return reads.add(document, &mut self.records);
+        }
+        let rows = self.going.end(reads, document, &mut self.records)?;
+        self.tally.document(rows);
+        Ok(())
     }
 
     /// Add what the source reads of the tables that were found on a page.
@@ -270,7 +284,7 @@ impl<'a> Records<'a> {
             self.stop(error, None);
         }
         let wanted = Arc::clone(&self.wanted);
-        if let Some(reads) = wanted.reads_documents() {
+        if let Some(reads) = wanted.reads_labels() {
             if matches!(self.state, State::Reading | State::Enough)
                 && let Err(error) = self.last_document(&reads)
             {
@@ -289,7 +303,7 @@ impl<'a> Records<'a> {
 
     fn last_document(&mut self, reads: &documents::Reads<'_>) -> Checked<()> {
         match reads.end(&mut self.documents).map_err(boxed)? {
-            Some(document) => reads.add(&document, &mut self.records),
+            Some(document) => self.end(reads, &document),
             None => Err(boxed(invalid("the file has no page that is read"))),
         }
     }

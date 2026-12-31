@@ -292,7 +292,7 @@ def pdf(path: Files, *, mode: Literal["table"], ocr: Literal["never"],
         field_bboxes: bool = True,
         units: Literal["points", "normalized"] = "points",
         header_row: int | None = None, header_rows: int | None = None,
-        columns: Sequence[str | None] | None = None,
+        columns: Sequence[str | None] | Mapping[str, str] | None = None,
         repeated_columns: str | Sequence[str] | None = None,
         wrapped_columns: str | Sequence[str] | None = None,
         leave_out: LeaveOut | None = None,
@@ -304,6 +304,8 @@ def pdf(path: Files, *, mode: Literal["table"], ocr: Literal["never"],
         explicit_vertical_lines: Sequence[Length] | None = None,
         explicit_horizontal_lines: Sequence[Length] | None = None,
         continuation: Continuation | None = None, stop_at: LeaveOut | None = None,
+        labels: Mapping[str, LabelDirection | LabelRule] | None = None,
+        starts_at: str | None = None,
         snap_tolerance: Length | None = None, join_tolerance: Length | None = None,
         intersection_tolerance: Length | None = None, edge_min_length: Length | None = None,
         date_format: DateFormat | None = None, timestamp_format: DateFormat | None = None,
@@ -322,7 +324,7 @@ def pdf(path: Files, *, mode: Literal["document"], ocr: Literal["never"],
         number_format: NumberFormat | None = None) -> dict[str, Any]: ...
 def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: str = "points",
         header_row: int | None = None, header_rows: int | None = None,
-        columns: Sequence[str | None] | None = None,
+        columns: Sequence[str | None] | Mapping[str, str] | None = None,
         repeated_columns: str | Sequence[str] | None = None,
         wrapped_columns: str | Sequence[str] | None = None,
         leave_out: LeaveOut | None = None,
@@ -344,6 +346,7 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
 
         rsp.pdf("invoice.pdf", mode="table", ocr="never", repeated_columns=["Order"])
         rsp.pdf("invoice.pdf", mode="document", ocr="never", labels={"Bill to": "below"})
+        rsp.pdf("invoice.pdf", mode="table", ocr="never", labels={"Invoice number": "right"})
 
     Experimental. Only text that the file itself has is read, which ``ocr="never"`` says.
     Invisible text is left out, so a scan that was made searchable gives no words and no
@@ -360,8 +363,9 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
     divided by lines. With ``"text"`` as ``vertical_strategy`` or ``horizontal_strategy``, the
     space between texts divides the columns or rows, and with ``"explicit"`` the places in
     ``explicit_vertical_lines`` or ``explicit_horizontal_lines``. The columns have the names in
-    ``header_row``, or in ``header_rows`` rows from there, joined as ``Price / Unit`` where one heading is over several. ``columns`` names
-    them from the left instead, with ``None`` for one that is not read. A merged cell gives its
+    ``header_row``, or in ``header_rows`` rows from there, joined as ``Price / Unit`` where one heading is over several. Where the recipe has other
+    names, ``columns={"item": "Item code"}`` says how the table writes them. A list in ``columns``
+    names them from the left instead, with ``None`` for one that is not read. A merged cell gives its
     value to the first of its rows, and to all of them in ``repeated_columns``. Without lines, an
     empty cell in these has the last value above it. Text in ``wrapped_columns`` can go on over
     several lines of a row.
@@ -370,6 +374,10 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
     of a page to the last one of the page before when both have the same names, and
     ``"same_columns"`` when its columns are at the same places, also without names. ``stop_at``
     names the row where a table ends, in the same way as ``leave_out``.
+
+    Rows can have the labels of their document too, such as the invoice number above the table. A
+    field in ``header`` of ``rsp.source``, or one that ``labels`` names, is read as a label and not
+    from a column. It repeats on every row, so adding it up is refused.
 
     ``pages`` holds numbers and ranges such as ``"2-5"`` or ``"3-"``. A tolerance, or an edge in
     ``crop=[left, top, right, bottom]``, is an ``int``, a ``Decimal`` or its text, and never a
@@ -390,7 +398,7 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
 
     return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes, units=units,
                  header_row=header_row, header_rows=header_rows,
-                 columns=None if columns is None else list(columns),
+                 columns=None if columns is None else dict(columns) if isinstance(columns, Mapping) else list(columns),
                  repeated_columns=_names(repeated_columns),
                  wrapped_columns=_names(wrapped_columns), leave_out=_leave_out(leave_out),
                  pages=None if pages is None else list(pages), table_index=table_index,

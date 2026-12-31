@@ -584,6 +584,16 @@ impl Inspection<'_> {
                 places: Vec::new(),
             });
         }
+        use super::label_settings::{LABELS, STARTS_AT};
+        let has = |key: &str| self.binding.settings.contains_key(key);
+        if !self.tables.is_empty() && (has(LABELS) || has(STARTS_AT)) {
+            self.note(0, Note {
+                code: "LABELS_NOT_SHOWN",
+                message: "the labels that the binding names are not looked at here".into(),
+                remediation: "Give inspect a binding with mode document to see the labels and their values.".into(),
+                places: Vec::new(),
+            });
+        }
         Ok(())
     }
 

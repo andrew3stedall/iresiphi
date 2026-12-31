@@ -70,6 +70,9 @@ async function files(recipe: Recipe) {
   void drawn;
   pdf('a.pdf', {mode: 'table', ocr: 'never', verticalStrategy: 'explicit', explicitVerticalLines: [50, '99.5'], horizontalStrategy: 'text', wrappedColumns: ['Item']});
   pdf('a.pdf', {mode: 'table', ocr: 'never', continuation: 'same_columns', stopAt: {Item: {starts_with: 'Total'}}});
+  pdf('a.pdf', {mode: 'table', ocr: 'never', labels: {invoice: {text: 'Invoice number'}, date: 'right'}, startsAt: 'invoice', columns: {item: 'Item code'}});
+  // @ts-expect-error
+  pdf('a.pdf', {mode: 'table', ocr: 'never', columns: {item: null}});
   const invoices = pdf('a.pdf', {mode: 'document', ocr: 'never', startsAt: 'Invoice', labels: {'Bill to': 'below', Total: {box: [0, 300, '-2.5', 14], valueRegex: '[0-9.]+', stopAt: 'AUD'}, Order: {text: ['Order', 'PO']}}, dateFormat: 'DD/MM/YYYY'});
   const label: bigint | undefined = (await inspect(invoices)).labels?.[0]?.found;
   void label;

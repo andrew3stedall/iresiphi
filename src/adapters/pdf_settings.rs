@@ -1,10 +1,13 @@
 //! The settings of a PDF binding, and the columns that a PDF has. `table_settings.rs` has those
-//! that are only for tables, and `label_settings.rs` those for the labels of a document. This is always compiled,
-//! so that a build that cannot read PDF files says so.
+//! that are only for tables, and `label_settings.rs` those for the labels of a document, which the
+//! rows of its tables can have too. This is always compiled, so that a build that cannot read PDF
+//! files says so.
 use super::{
     err,
     formats::Formats,
-    label_settings::{DOCUMENT_SETTINGS, DocumentSettings, LABELS, LabelRule},
+    label_settings::{
+        DOCUMENT_SETTINGS, DocumentSettings, LABELS, LabelRule, LabelsFor, STARTS_AT,
+    },
     page_area::PageArea,
     table_settings::{Naming, TABLE_SETTINGS, TableSettings},
 };
@@ -13,6 +16,7 @@ use crate::model::*;
 use crate::names::names;
 use crate::placement::column;
 use serde_json::{Value as Json, json};
+use std::borrow::Cow;
 
 const MODE: &str = "mode";
 const OCR: &str = "ocr";
@@ -128,7 +132,7 @@ pub(super) struct PdfSettings {
     pub(super) units: PageUnits,
     /// How tables are found and read, in the mode that does.
     pub(super) tables: Option<TableSettings>,
-    /// How labels are found and read, in the mode that does.
+    /// How labels are found and read, in the modes that do.
     pub(super) documents: Option<DocumentSettings>,
 }
 
@@ -261,12 +265,16 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
             PdfMode::Table => Some(TableSettings::from_binding(binding, units)?),
             _ => None,
         },
-        documents: match mode {
-            PdfMode::Document => {
-                let is_place = |name: &str| mode.columns().any(|(known, _)| known == name);
-                Some(DocumentSettings::from_binding(binding, units, is_place)?)
-            }
-            _ => None,
+        documents: {
+            let read_for = match mode {
+                PdfMode::Document => Some(LabelsFor::Documents),
+                PdfMode::Table => Some(LabelsFor::Rows),
+                _ => None,
+            };
+            let is_place = |name: &str| mode.columns().any(|(known, _)| known == name);
+            let settings =
+                read_for.map(|own| DocumentSettings::from_binding(binding, units, own, is_place));
+            settings.transpose()?
         },
     })
 }
@@ -275,14 +283,16 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
 #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
 pub(super) enum PdfFields {
     OfText(Vec<PdfColumn>),
-    OfTables(Vec<TableField>),
+    /// With the labels that are repeated on the rows, or that say where a document starts.
+    OfTables(Vec<TableField>, Option<DocumentFields>),
     OfDocuments(DocumentFields),
 }
 
-/// What the fields of a document read.
+/// What the fields of a document read, or the labels that the rows of its tables have.
 #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
 pub(super) struct DocumentFields {
-    /// For each field the position of its label, or the place of the record.
+    /// For each field the position of its label, or the place of the record. None for rows, which
+    /// have cells too.
     pub(super) fields: Vec<std::result::Result<usize, PdfColumn>>,
     /// Each label once.
     pub(super) labels: Vec<Sought>,
@@ -306,6 +316,18 @@ pub(super) enum TableField {
     Named(String),
     /// Where the record is, under this name.
     Place(&'static str, PdfColumn),
+    /// The label at this position, which says the same on every row of its document.
+    Label(usize),
+}
+
+/// Whether a field of the rows of tables reads a label of the document around them, and no
+/// column: the recipe reads it from the header of a document, or the binding names it.
+fn is_label(field: &Field, documents: &DocumentSettings) -> bool {
+    let path = column(Adapter::Pdf, field);
+    let is_place = PdfMode::Table.columns().any(|(known, _)| known == path);
+    let is_named =
+        documents.labels.contains_key(path) || documents.starts_at.as_deref() == Some(path);
+    !is_place && (field.header || is_named)
 }
 
 /// What the fields of `source` read. Also checks what the binding says of their formats, which
@@ -315,19 +337,37 @@ pub(super) fn pdf_fields(
     binding: &Binding,
     settings: &PdfSettings,
 ) -> Result<PdfFields> {
-    if let Some(documents) = &settings.documents {
-        Formats::from_binding(source, binding)?;
-        return document_fields(source, documents).map(PdfFields::OfDocuments);
-    }
-    let Some(tables) = &settings.tables else {
+    let Some(documents) = &settings.documents else {
         return pdf_columns(source, settings.mode).map(PdfFields::OfText);
     };
     Formats::from_binding(source, binding)?;
+    let Some(tables) = &settings.tables else {
+        return document_fields(source, documents).map(PdfFields::OfDocuments);
+    };
+    let is_read = |name: &&String| {
+        let mut fields = source.projection.fields.values();
+        let is_place = PdfMode::Table.columns().any(|(place, _)| place == *name);
+        !is_place
+            && fields
+                .any(|field| column(Adapter::Pdf, field) == *name && !is_label(field, documents))
+    };
+    if let Some(name) = tables.written.keys().find(|name| !is_read(name)) {
+        return Err(err(
+            "INVALID_BINDING",
+            format!("columns has {name}, which no field reads from the table"),
+        )
+        .with_remediation("Write it as the field of the recipe does, with the name that the table has for it after that."));
+    }
+    let mut labels = LabelsOf::new(documents);
     let fields = source.projection.fields.iter().map(|(name, field)| {
         let path = column(Adapter::Pdf, field);
         let places = settings.mode.columns();
         if let Some((known, place)) = places.into_iter().find(|(known, _)| *known == path) {
             return Ok(TableField::Place(known, place));
+        }
+        if is_label(field, documents) {
+            let at = labels.at(path, field.data_type == Type::String);
+            return Ok(TableField::Label(at));
         }
         if let Naming::Columns(names) = &tables.naming
             && !names.iter().flatten().any(|known| known == path)
@@ -338,9 +378,47 @@ pub(super) fn pdf_fields(
             )
             .with_remediation("Name the column in columns of the binding, at its position in the table."));
         }
-        Ok(TableField::Named(path.to_owned()))
+        Ok(TableField::Named(tables.heading(path).to_owned()))
     });
-    fields.collect::<Result<_>>().map(PdfFields::OfTables)
+    let fields = fields.collect::<Result<_>>()?;
+    let labels = labels.finish(Vec::new())?;
+    let labels = Some(labels).filter(|labels| !labels.labels.is_empty());
+    Ok(PdfFields::OfTables(fields, labels))
+}
+
+/// `recipe` as these bindings make it: a field that reads a label of the document around a table
+/// is the same on each of its rows, so it repeats there whatever the recipe says of it.
+pub(crate) fn with_repeated_labels<'r>(
+    recipe: &'r Recipe,
+    bindings: &Bindings,
+) -> Result<Cow<'r, Recipe>> {
+    let mut all = Cow::Borrowed(recipe);
+    for (at, source) in recipe.sources.iter().enumerate() {
+        let Some(binding) = bindings.get(&source.id) else {
+            continue;
+        };
+        let names_some = [LABELS, STARTS_AT].map(|key| binding.settings.contains_key(key));
+        if binding.adapter != Adapter::Pdf || !names_some.contains(&true) {
+            continue;
+        }
+        let settings =
+            pdf_settings(binding).map_err(|e| e.with_subject(format!("source:{}", source.id)))?;
+        let (PdfMode::Table, Some(documents)) = (settings.mode, &settings.documents) else {
+            continue;
+        };
+        for (name, field) in &source.projection.fields {
+            if source.projection.repeats(name) || !is_label(field, documents) {
+                continue;
+            }
+            let own = &mut all.to_mut().sources[at].projection;
+            // Every element of a file without other levels is a record.
+            own.array.get_or_insert_default();
+            if let Some(field) = own.fields.get_mut(name) {
+                field.header = true;
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// The labels that the binding itself says something of, which are all that is known without a
@@ -364,47 +442,73 @@ pub(super) fn labels_of(documents: &DocumentSettings) -> DocumentFields {
     }
 }
 
-fn document_fields(source: &Source, documents: &DocumentSettings) -> Result<DocumentFields> {
-    let mut labels: Vec<Sought> = Vec::new();
-    let mut fields = Vec::new();
-    let mut label = |name: &str, is_text: bool| {
-        if let Some(at) = labels.iter().position(|label| label.name == name) {
-            labels[at].is_text |= is_text;
+/// The labels that the fields of a source read, each once.
+struct LabelsOf<'a> {
+    settings: &'a DocumentSettings,
+    labels: Vec<Sought>,
+}
+
+impl<'a> LabelsOf<'a> {
+    fn new(settings: &'a DocumentSettings) -> Self {
+        Self {
+            settings,
+            labels: Vec::new(),
+        }
+    }
+
+    /// The position of the label with this name.
+    fn at(&mut self, name: &str, is_text: bool) -> usize {
+        let known = self.labels.iter().position(|label| label.name == name);
+        if let Some(at) = known {
+            self.labels[at].is_text |= is_text;
             return at;
         }
-        labels.push(Sought {
+        self.labels.push(Sought {
             name: name.to_owned(),
-            rule: documents.rule(name),
+            rule: self.settings.rule(name),
             is_text,
         });
-        labels.len() - 1
-    };
-    for field in source.projection.fields.values() {
+        self.labels.len() - 1
+    }
+
+    fn finish(
+        mut self,
+        fields: Vec<std::result::Result<usize, PdfColumn>>,
+    ) -> Result<DocumentFields> {
+        let starts_at = self.settings.starts_at.as_deref();
+        let starts_at = starts_at.map(|name| self.at(name, true));
+        let is_read = |name: &&String| self.labels.iter().any(|label| label.name == **name);
+        if let Some(name) = self.settings.labels.keys().find(|name| !is_read(name)) {
+            return Err(err(
+                "INVALID_BINDING",
+                format!("{LABELS} has {name}, which no field reads"),
+            )
+            .with_remediation(
+                "Write it as the field of the recipe does. How the page writes it goes in text.",
+            ));
+        }
+        Ok(DocumentFields {
+            fields,
+            labels: self.labels,
+            starts_at,
+        })
+    }
+}
+
+fn document_fields(source: &Source, documents: &DocumentSettings) -> Result<DocumentFields> {
+    let mut labels = LabelsOf::new(documents);
+    let fields = source.projection.fields.values().map(|field| {
         let path = column(Adapter::Pdf, field);
         let place = PdfMode::Document
             .columns()
             .find(|(known, _)| *known == path);
-        fields.push(match place {
+        match place {
             Some((_, place)) => Err(place),
-            None => Ok(label(path, field.data_type == Type::String)),
-        });
-    }
-    let starts_at = documents.starts_at.as_deref().map(|name| label(name, true));
-    let is_read = |name: &&String| labels.iter().any(|label| label.name == **name);
-    if let Some(name) = documents.labels.keys().find(|name| !is_read(name)) {
-        return Err(err(
-            "INVALID_BINDING",
-            format!("{LABELS} has {name}, which no field reads"),
-        )
-        .with_remediation(
-            "Write it as the field of the recipe does. How the page writes it goes in text.",
-        ));
-    }
-    Ok(DocumentFields {
-        fields,
-        labels,
-        starts_at,
-    })
+            None => Ok(labels.at(path, field.data_type == Type::String)),
+        }
+    });
+    let fields = fields.collect();
+    labels.finish(fields)
 }
 
 /// The column that each field of `source` reads, when each record is one of `mode`.

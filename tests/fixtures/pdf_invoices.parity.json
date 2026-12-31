@@ -1,0 +1,1167 @@
+{
+  "adds_up": {
+    "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"invoices\",\"outputs\":[{\"aggregates\":[{\"expr\":{\"field\":\"due\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"function\":\"sum\",\"name\":\"due\"}],\"anchor\":\"lines\",\"columns\":[{\"expr\":{\"field\":\"invoice\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"invoice\"},{\"expr\":{\"field\":\"line\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"line\"},{\"expr\":{\"field\":\"date\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"date\"},{\"expr\":{\"field\":\"item\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"item\"},{\"expr\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"amount\"},{\"expr\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}},\"name\":\"expected\"},{\"expr\":{\"left\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"subtract\",\"right\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}}},\"name\":\"difference\"},{\"expr\":{\"field\":\"total\",\"op\":\"field\",\"path\":[\"lines_headers\"],\"source\":\"headers\"},\"name\":\"total\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[\"invoice\"],\"id\":\"by_invoice\"},{\"aggregates\":[],\"anchor\":\"lines\",\"columns\":[{\"expr\":{\"field\":\"invoice\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"invoice\"},{\"expr\":{\"field\":\"line\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"line\"},{\"expr\":{\"field\":\"date\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"date\"},{\"expr\":{\"field\":\"item\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"item\"},{\"expr\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"amount\"},{\"expr\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}},\"name\":\"expected\"},{\"expr\":{\"left\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"subtract\",\"right\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}}},\"name\":\"difference\"},{\"expr\":{\"field\":\"total\",\"op\":\"field\",\"path\":[\"lines_headers\"],\"source\":\"headers\"},\"name\":\"total\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"found\"}],\"relationships\":[{\"cardinality\":\"many_to_one\",\"from\":\"lines\",\"from_keys\":[\"invoice\"],\"id\":\"lines_headers\",\"strict\":false,\"to\":\"headers\",\"to_keys\":[\"invoice\"],\"validity\":null},{\"cardinality\":\"many_to_one\",\"from\":\"lines\",\"from_keys\":[\"item\"],\"id\":\"lines_rates\",\"range_keys\":[{\"bounds\":\"inclusive\",\"lower\":\"valid_from\",\"upper\":\"valid_to\",\"value\":\"date\"}],\"strict\":false,\"to\":\"rates\",\"to_keys\":[\"item\"],\"validity\":null}],\"required_capabilities\":[],\"sources\":[{\"grain\":[\"invoice\"],\"id\":\"headers\",\"identity\":[\"invoice\"],\"projection\":{\"array\":null,\"fields\":{\"date\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":false,\"path\":\"/date\"},\"invoice\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"/invoice\"},\"total\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"/total\"}}}},{\"grain\":[\"invoice\",\"line\"],\"id\":\"lines\",\"identity\":[\"invoice\",\"line\"],\"projection\":{\"array\":null,\"fields\":{\"amount\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"/amount\"},\"date\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":false,\"path\":\"/date\"},\"due\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"/due\"},\"invoice\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"/invoice\"},\"item\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"/item\"},\"line\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"/line\"},\"quantity\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"/quantity\"}}}},{\"grain\":[\"item\",\"valid_from\"],\"id\":\"rates\",\"identity\":[\"item\",\"valid_from\"],\"projection\":{\"array\":null,\"fields\":{\"item\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"item\"},\"rate\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"rate\"},\"valid_from\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":false,\"path\":\"valid_from\"},\"valid_to\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":true,\"path\":\"valid_to\"}}}}]}",
+    "error": {
+      "code": "GRAIN_VIOLATION",
+      "message": "measure due sums lines.due, which comes from an outer level of the file and repeats on every record below it, so it would be counted once for each",
+      "remediation": "Read the field in a source with one row per record of that level, and sum it there."
+    },
+    "labels": {
+      "date": {
+        "text": "Invoice date"
+      },
+      "due": {
+        "box": [
+          300,
+          420,
+          -2,
+          14
+        ],
+        "text": "Total due"
+      },
+      "invoice": {
+        "text": "Invoice number"
+      }
+    }
+  },
+  "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"invoices\",\"outputs\":[{\"aggregates\":[{\"expr\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"by_invoice\"},\"function\":\"sum\",\"name\":\"billed\"},{\"context\":true,\"expr\":{\"field\":\"total\",\"op\":\"field\",\"path\":[],\"source\":\"by_invoice\"},\"function\":\"min\",\"name\":\"due\"}],\"anchor\":\"lines\",\"columns\":[{\"expr\":{\"field\":\"invoice\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"invoice\"},{\"expr\":{\"field\":\"line\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"line\"},{\"expr\":{\"field\":\"date\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"date\"},{\"expr\":{\"field\":\"item\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"item\"},{\"expr\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"amount\"},{\"expr\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}},\"name\":\"expected\"},{\"expr\":{\"left\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"subtract\",\"right\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}}},\"name\":\"difference\"},{\"expr\":{\"field\":\"total\",\"op\":\"field\",\"path\":[\"lines_headers\"],\"source\":\"headers\"},\"name\":\"total\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[\"invoice\"],\"id\":\"by_invoice\"},{\"aggregates\":[],\"anchor\":\"lines\",\"columns\":[{\"expr\":{\"field\":\"invoice\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"invoice\"},{\"expr\":{\"field\":\"line\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"line\"},{\"expr\":{\"field\":\"date\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"date\"},{\"expr\":{\"field\":\"item\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"item\"},{\"expr\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"amount\"},{\"expr\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}},\"name\":\"expected\"},{\"expr\":{\"left\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"subtract\",\"right\":{\"left\":{\"field\":\"quantity\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"op\":\"multiply\",\"right\":{\"field\":\"rate\",\"op\":\"field\",\"path\":[\"lines_rates\"],\"source\":\"rates\"}}},\"name\":\"difference\"},{\"expr\":{\"field\":\"total\",\"op\":\"field\",\"path\":[\"lines_headers\"],\"source\":\"headers\"},\"name\":\"total\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"found\"}],\"relationships\":[{\"cardinality\":\"many_to_one\",\"from\":\"lines\",\"from_keys\":[\"invoice\"],\"id\":\"lines_headers\",\"strict\":false,\"to\":\"headers\",\"to_keys\":[\"invoice\"],\"validity\":null},{\"cardinality\":\"many_to_one\",\"from\":\"lines\",\"from_keys\":[\"item\"],\"id\":\"lines_rates\",\"range_keys\":[{\"bounds\":\"inclusive\",\"lower\":\"valid_from\",\"upper\":\"valid_to\",\"value\":\"date\"}],\"strict\":false,\"to\":\"rates\",\"to_keys\":[\"item\"],\"validity\":null}],\"required_capabilities\":[],\"sources\":[{\"grain\":[\"invoice\"],\"id\":\"headers\",\"identity\":[\"invoice\"],\"projection\":{\"array\":null,\"fields\":{\"date\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":false,\"path\":\"/date\"},\"invoice\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"/invoice\"},\"total\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"/total\"}}}},{\"grain\":[\"invoice\",\"line\"],\"id\":\"lines\",\"identity\":[\"invoice\",\"line\"],\"projection\":{\"array\":\"/lines\",\"fields\":{\"amount\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"/amount\"},\"date\":{\"data_type\":{\"kind\":\"date\"},\"header\":true,\"nullable\":false,\"path\":\"/date\"},\"invoice\":{\"data_type\":{\"kind\":\"string\"},\"header\":true,\"nullable\":false,\"path\":\"/invoice\"},\"item\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"/item\"},\"line\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"/line\"},\"quantity\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"/quantity\"}}}},{\"grain\":[\"item\",\"valid_from\"],\"id\":\"rates\",\"identity\":[\"item\",\"valid_from\"],\"projection\":{\"array\":null,\"fields\":{\"item\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"item\"},\"rate\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"rate\"},\"valid_from\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":false,\"path\":\"valid_from\"},\"valid_to\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":true,\"path\":\"valid_to\"}}}}]}",
+  "evidence": [
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "220.00",
+              "450.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "220.00",
+              "250.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "220.00",
+              "100.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "220.00",
+              "350.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "location": "page:1 table:1 row:2",
+      "output": "by_invoice",
+      "status": "matched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "240.00",
+              "450.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "240.00",
+              "250.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "240.00",
+              "100.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "240.00",
+              "350.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "location": "page:1 table:1 row:3",
+      "output": "by_invoice",
+      "status": "matched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "220.00",
+              "450.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "220.00",
+              "250.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "220.00",
+              "100.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "220.00",
+              "350.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "location": "page:2 table:1 row:2",
+      "output": "by_invoice",
+      "status": "unmatched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "220.00",
+              "450.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "220.00",
+              "250.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "220.00",
+              "100.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "220.00",
+              "350.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ]
+      },
+      "location": "page:3 table:1 row:2",
+      "output": "by_invoice",
+      "status": "matched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "240.00",
+              "450.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "240.00",
+              "250.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "240.00",
+              "100.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "240.00",
+              "350.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ]
+      },
+      "location": "page:3 table:1 row:3",
+      "output": "by_invoice",
+      "status": "matched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "220.00",
+              "450.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "220.00",
+              "250.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "220.00",
+              "100.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "220.00",
+              "350.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "location": "page:1 table:1 row:2",
+      "output": "found",
+      "status": "matched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "240.00",
+              "450.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "240.00",
+              "250.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "240.00",
+              "100.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "240.00",
+              "350.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "location": "page:1 table:1 row:3",
+      "output": "found",
+      "status": "matched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "220.00",
+              "450.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "220.00",
+              "250.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "220.00",
+              "100.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "220.00",
+              "350.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "location": "page:2 table:1 row:2",
+      "output": "found",
+      "status": "unmatched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "220.00",
+              "450.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "220.00",
+              "250.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "220.00",
+              "100.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "220.00",
+              "350.00",
+              "240.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ]
+      },
+      "location": "page:3 table:1 row:2",
+      "output": "found",
+      "status": "matched"
+    },
+    {
+      "field_locations": {
+        "amount": [
+          {
+            "bbox": [
+              "350.00",
+              "240.00",
+              "450.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "invoice": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "item": [
+          {
+            "bbox": [
+              "100.00",
+              "240.00",
+              "250.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "line": [
+          {
+            "bbox": [
+              "50.00",
+              "240.00",
+              "100.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "quantity": [
+          {
+            "bbox": [
+              "250.00",
+              "240.00",
+              "350.00",
+              "260.00"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ]
+      },
+      "location": "page:3 table:1 row:3",
+      "output": "found",
+      "status": "matched"
+    }
+  ],
+  "files": {
+    "1.json": "{\"date\":\"2026-12-31\",\"invoice\":\"INV-7\",\"lines\":[{\"amount\":\"1250.00\",\"item\":\"BOLT\",\"line\":1,\"quantity\":\"100\"},{\"amount\":\"5.50\",\"item\":\"WASHER\",\"line\":2,\"quantity\":\"10\"},{\"amount\":\"3.00\",\"item\":\"GLUE\",\"line\":3,\"quantity\":\"1\"}],\"total\":\"1258.50\"}",
+    "2.json": "{\"date\":\"2027-01-01\",\"invoice\":\"INV-8\",\"lines\":[{\"amount\":\"26.00\",\"item\":\"BOLT\",\"line\":1,\"quantity\":\"2\"},{\"amount\":\"4.00\",\"item\":\"WASHER\",\"line\":2,\"quantity\":\"8\"}],\"total\":\"30.00\"}",
+    "headers.csv": "invoice,date,total\nINV-7,2026-12-31,1258.50\nINV-8,2027-01-01,30.00\n",
+    "lines.csv": "invoice,date,line,item,quantity,amount\nINV-7,2026-12-31,1,BOLT,100,1250.00\nINV-7,2026-12-31,2,WASHER,10,5.50\nINV-7,2026-12-31,3,GLUE,1,3.00\nINV-8,2027-01-01,1,BOLT,2,26.00\nINV-8,2027-01-01,2,WASHER,8,4.00\n",
+    "rates.csv": "item,valid_from,valid_to,rate\nBOLT,2026-01-01,2026-12-31,12.50\nBOLT,2027-01-01,,13.00\nWASHER,2026-01-01,,0.50\n"
+  },
+  "lines": {
+    "labels": {
+      "date": {
+        "found": 2,
+        "missing": 0,
+        "more_lines": 0,
+        "passed_over": 0,
+        "without_value": 0
+      },
+      "invoice": {
+        "found": 3,
+        "missing": 0,
+        "more_lines": 0,
+        "passed_over": 0,
+        "without_value": 0
+      }
+    },
+    "tables": {
+      "continued_parts": 1,
+      "documents": 2,
+      "documents_without_rows": 0,
+      "joined_rows": 0,
+      "passed_over": 0,
+      "read": 2,
+      "repeated_headers": 1
+    }
+  },
+  "recipe_hash": "e39de3fef21cbd9f0c6c38fa32d6642d0361a35b7d49e245ef064d5a9dbb5bc4",
+  "rows": {
+    "by_invoice": [
+      {
+        "_reason": {
+          "kind": "string",
+          "value": "1 of 3 rows: lines_rates unmatched: no candidate with an equal key"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "unresolved"
+        },
+        "billed": {
+          "kind": "decimal",
+          "value": "1258.50"
+        },
+        "due": {
+          "kind": "decimal",
+          "value": "1258.50"
+        },
+        "invoice": {
+          "kind": "string",
+          "value": "INV-7"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "billed": {
+          "kind": "decimal",
+          "value": "30.00"
+        },
+        "due": {
+          "kind": "decimal",
+          "value": "30.00"
+        },
+        "invoice": {
+          "kind": "string",
+          "value": "INV-8"
+        }
+      }
+    ],
+    "found": [
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "amount": {
+          "kind": "decimal",
+          "value": "1250.00"
+        },
+        "date": {
+          "kind": "date",
+          "value": "2026-12-31"
+        },
+        "difference": {
+          "kind": "decimal",
+          "value": "0.00"
+        },
+        "expected": {
+          "kind": "decimal",
+          "value": "1250.00"
+        },
+        "invoice": {
+          "kind": "string",
+          "value": "INV-7"
+        },
+        "item": {
+          "kind": "string",
+          "value": "BOLT"
+        },
+        "line": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "total": {
+          "kind": "decimal",
+          "value": "1258.50"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "amount": {
+          "kind": "decimal",
+          "value": "5.50"
+        },
+        "date": {
+          "kind": "date",
+          "value": "2026-12-31"
+        },
+        "difference": {
+          "kind": "decimal",
+          "value": "0.50"
+        },
+        "expected": {
+          "kind": "decimal",
+          "value": "5.00"
+        },
+        "invoice": {
+          "kind": "string",
+          "value": "INV-7"
+        },
+        "item": {
+          "kind": "string",
+          "value": "WASHER"
+        },
+        "line": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "total": {
+          "kind": "decimal",
+          "value": "1258.50"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "string",
+          "value": "lines_rates unmatched: no candidate with an equal key"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "unmatched"
+        },
+        "amount": {
+          "kind": "decimal",
+          "value": "3.00"
+        },
+        "date": {
+          "kind": "date",
+          "value": "2026-12-31"
+        },
+        "difference": {
+          "kind": "null"
+        },
+        "expected": {
+          "kind": "null"
+        },
+        "invoice": {
+          "kind": "string",
+          "value": "INV-7"
+        },
+        "item": {
+          "kind": "string",
+          "value": "GLUE"
+        },
+        "line": {
+          "kind": "int64",
+          "value": "3"
+        },
+        "total": {
+          "kind": "decimal",
+          "value": "1258.50"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "amount": {
+          "kind": "decimal",
+          "value": "26.00"
+        },
+        "date": {
+          "kind": "date",
+          "value": "2027-01-01"
+        },
+        "difference": {
+          "kind": "decimal",
+          "value": "0.00"
+        },
+        "expected": {
+          "kind": "decimal",
+          "value": "26.00"
+        },
+        "invoice": {
+          "kind": "string",
+          "value": "INV-8"
+        },
+        "item": {
+          "kind": "string",
+          "value": "BOLT"
+        },
+        "line": {
+          "kind": "int64",
+          "value": "1"
+        },
+        "total": {
+          "kind": "decimal",
+          "value": "30.00"
+        }
+      },
+      {
+        "_reason": {
+          "kind": "null"
+        },
+        "_status": {
+          "kind": "string",
+          "value": "matched"
+        },
+        "amount": {
+          "kind": "decimal",
+          "value": "4.00"
+        },
+        "date": {
+          "kind": "date",
+          "value": "2027-01-01"
+        },
+        "difference": {
+          "kind": "decimal",
+          "value": "0.00"
+        },
+        "expected": {
+          "kind": "decimal",
+          "value": "4.00"
+        },
+        "invoice": {
+          "kind": "string",
+          "value": "INV-8"
+        },
+        "item": {
+          "kind": "string",
+          "value": "WASHER"
+        },
+        "line": {
+          "kind": "int64",
+          "value": "2"
+        },
+        "total": {
+          "kind": "decimal",
+          "value": "30.00"
+        }
+      }
+    ]
+  },
+  "settings": {
+    "headers": {
+      "date_format": "DD/MM/YYYY",
+      "field_bboxes": true,
+      "labels": {
+        "date": {
+          "text": "Invoice date"
+        },
+        "invoice": {
+          "text": "Invoice number"
+        },
+        "total": {
+          "box": [
+            300,
+            420,
+            -2,
+            14
+          ],
+          "text": "Total due"
+        }
+      },
+      "mode": "document",
+      "number_format": {
+        "thousands": ","
+      },
+      "ocr": "never",
+      "starts_at": "invoice",
+      "units": "points"
+    },
+    "lines": {
+      "columns": {
+        "amount": "Line total",
+        "item": "Item code",
+        "line": "No.",
+        "quantity": "Qty"
+      },
+      "continuation": "repeated_header",
+      "date_format": "DD/MM/YYYY",
+      "field_bboxes": true,
+      "labels": {
+        "date": {
+          "text": "Invoice date"
+        },
+        "invoice": {
+          "text": "Invoice number"
+        }
+      },
+      "mode": "table",
+      "number_format": {
+        "thousands": ","
+      },
+      "ocr": "never",
+      "starts_at": "invoice",
+      "units": "points"
+    }
+  },
+  "shared_read": [
+    "lines"
+  ]
+}

@@ -1,14 +1,16 @@
 //! Join the parts of a table that goes on over several pages. Pages are drawn on several
 //! threads, and what they have is put together here one page after another. A part is only
 //! joined where the rule of the binding holds, and the last record of a page waits for the next
-//! one, as its text can go on there.
+//! one, as its text can go on there. Where rows also have the labels of their document, all of
+//! them wait until that ends, as only then it is known what these say.
 use super::super::super::table_settings::{Continuation, Naming, TableSettings, TableStrategy};
 use super::super::super::{TablesRead, budgets::limit};
 use super::super::Checked;
 use super::super::one_by_one::{After, OneByOne, Wrong};
-use super::super::takes::Take;
+use super::super::takes::{Take, boxed};
 use super::aligned::{Columns, are_same};
 use super::document::Seen;
+use super::documents::{Document, Reads};
 use super::gutters::Extent;
 use super::headings::{Box4, Heading};
 use super::invalid;
@@ -278,12 +280,23 @@ impl Counts {
     }
 }
 
+/// Where a field of a record comes from.
+#[derive(Clone, Copy)]
+pub(super) enum From {
+    /// A column of its table.
+    Column(usize),
+    /// Its own place in the file.
+    Place,
+    /// The label at this position, which is read once its document ends.
+    Label(usize),
+}
+
 /// A record that can still go on.
 pub(super) struct Pending {
     /// The position of its page, the number of its table there, and that of its row.
     pub(super) place: (usize, u32, usize),
-    /// The column of each field, if it has one, and what the field reads.
-    pub(super) fields: Vec<(Option<usize>, Option<String>)>,
+    /// Where each field comes from, and what it reads.
+    pub(super) fields: Vec<(From, Option<String>)>,
     /// Where each field is, when that is kept.
     pub(super) regions: Vec<Region>,
     pub(super) others: Vec<(usize, Region)>,
@@ -298,12 +311,16 @@ impl Pending {
         row: Region,
         longest: usize,
     ) -> Result<()> {
-        for (at, (column, text)) in self.fields.iter_mut().enumerate() {
-            let Some(column) = column else {
-                if !self.regions.is_empty() {
-                    self.others.push((at, row));
+        for (at, (from, text)) in self.fields.iter_mut().enumerate() {
+            let column = match from {
+                From::Column(column) => column,
+                From::Place => {
+                    if !self.regions.is_empty() {
+                        self.others.push((at, row));
+                    }
+                    continue;
                 }
-                continue;
+                From::Label(_) => continue,
             };
             let own = rest.iter().find(|(own, ..)| own == column);
             let Some((_, more, region)) = own else {
@@ -330,16 +347,104 @@ impl Pending {
     }
 }
 
+/// The records of a document whose labels are not all known yet.
+pub(super) struct Held {
+    records: Vec<Pending>,
+    /// What they take together, and the most that they may.
+    bytes: usize,
+    most_bytes: usize,
+    most: usize,
+}
+
+impl Held {
+    /// None yet, and never more than `most` with those that were given on.
+    pub(super) fn new(most: usize, most_bytes: usize) -> Self {
+        Self {
+            records: Vec::new(),
+            bytes: 0,
+            most_bytes,
+            most,
+        }
+    }
+
+    fn add(&mut self, record: Pending, usable: usize) -> Result<()> {
+        let texts = record.fields.iter().flat_map(|(_, text)| text);
+        self.bytes += std::mem::size_of::<Pending>()
+            + record.fields.len() * std::mem::size_of::<(From, Option<String>)>()
+            + texts.map(String::len).sum::<usize>()
+            + record.regions.len() * std::mem::size_of::<Region>()
+            + record.others.len() * std::mem::size_of::<(usize, Region)>();
+        limit(self.bytes <= self.most_bytes, "retained bytes")?;
+        self.records.push(record);
+        limit(usable + self.records.len() <= self.most, "source row count")
+    }
+}
+
 /// How far a source is with the tables that go on.
 #[derive(Default)]
 pub(super) struct Going {
+    /// Where records wait for the labels of their document, when they have some.
+    pub(super) held: Option<Held>,
     pub(super) before: Option<Before>,
     pending: Option<Pending>,
     /// The page and table of the last record that was given on.
     around: Option<(usize, u32)>,
+    start: Start,
+}
+
+/// Where the label is that a document starts at, among the tables of its page.
+#[derive(Default)]
+struct Start {
+    /// The position of the page that is read now, with the top of the label there.
+    on_page: Option<(usize, i32)>,
+    is_first: bool,
+    has_above: bool,
+    has_below: bool,
+    /// Whether the first document has it below its table, as at the foot of a page.
+    is_below: bool,
 }
 
 impl Going {
+    /// The same, for records with the labels of their document.
+    pub(super) fn holding(held: Held) -> Self {
+        Self {
+            held: Some(held),
+            ..Self::default()
+        }
+    }
+
+    /// Say that a document starts on the page at a position, with its label at `top`.
+    pub(super) fn starts(&mut self, page: usize, top: i32, is_first: bool) {
+        self.start = Start {
+            on_page: Some((page, top)),
+            is_first,
+            is_below: self.start.is_below,
+            ..Start::default()
+        };
+    }
+
+    /// Note a table that is read, with its top. Fails when it can be of the document before the
+    /// one that starts on the page.
+    pub(super) fn table(&mut self, page: usize, top: i32) -> Result<()> {
+        let start = &mut self.start;
+        let Some((_, label)) = start.on_page.filter(|(own, _)| *own == page) else {
+            return Ok(());
+        };
+        match top < label {
+            true => start.has_above = true,
+            false => start.has_below = true,
+        }
+        if start.is_first {
+            start.is_below = start.has_above && !start.has_below;
+            return Ok(());
+        }
+        if start.has_above && (start.has_below || !start.is_below) {
+            return Err(invalid("a table is above the label at which a document starts, so it can be of the document before")
+                .with_remediation("Look at the page. Rows get the labels of the document that starts on their page. Read each document from a file of its own, or leave the page out with pages."));
+        }
+        Ok(())
+    }
+
     /// Give the record that waited on, and let this one wait.
     pub(super) fn next(
         &mut self,
@@ -349,20 +454,79 @@ impl Going {
         let Some(own) = std::mem::replace(&mut self.pending, record) else {
             return Ok(());
         };
+        if let Some(held) = &mut self.held {
+            return held.add(own, records.usable()).map_err(boxed);
+        }
+        self.give(own, None, records)
+    }
+
+    /// End a document: no table goes on after it, and each of its records gets what its labels
+    /// say. Gives how many there are.
+    pub(super) fn end(
+        &mut self,
+        reads: &Reads<'_>,
+        document: &Document,
+        records: &mut OneByOne<'_, '_>,
+    ) -> Checked<usize> {
+        self.before = None;
+        self.next(None, records)?;
+        let Some(held) = &mut self.held else {
+            return Ok(0);
+        };
+        held.bytes = 0;
+        let own = std::mem::take(&mut held.records);
+        let count = own.len();
+        for record in own {
+            if !records.needs_more() {
+                break;
+            }
+            self.give(record, Some((reads, document)), records)?;
+        }
+        Ok(count)
+    }
+
+    /// Give a record on, with the labels of its document if it has some.
+    fn give(
+        &mut self,
+        own: Pending,
+        labels: Option<(&Reads<'_>, &Document)>,
+        records: &mut OneByOne<'_, '_>,
+    ) -> Checked<()> {
+        let label_of = |field: usize| match (own.fields[field].0, labels) {
+            (From::Label(label), Some((reads, document))) => Some((label, reads, document)),
+            _ => None,
+        };
         let (page, table, row) = own.place;
         if self.around.replace((page, table)) != Some((page, table)) {
             records.within(&[page as u32, table]);
         }
         records.number(row as u64 + 1);
-        for region in own.regions {
-            records.region(region);
+        let mut others: Vec<(usize, Region)> = Vec::new();
+        for (field, region) in own.regions.iter().enumerate() {
+            let places = label_of(field)
+                .map(|(label, reads, document)| reads.places_near(document, label, page));
+            match places {
+                Some([first, more @ ..]) => {
+                    records.region(*first);
+                    others.extend(more.iter().map(|region| (field, *region)));
+                }
+                Some([]) => records.region(Region::NOWHERE),
+                None => records.region(*region),
+            }
         }
-        // In the order of the fields, whatever the order in which they were found.
-        for (field, region) in own.others {
+        let rest = own.others.iter().copied();
+        others.extend(rest);
+        // The two are of different fields, and those of each stay in their order.
+        others.sort_by_key(|(field, _)| *field);
+        for (field, region) in others {
             records.other_region(field, region);
         }
         records.record(After::Every, |at, take| {
-            add(take, own.fields[at].1.as_deref()).map_err(Wrong::Value)
+            match label_of(at) {
+                Some((label, reads, document)) => reads.take(document, label, take),
+                None => add(take, own.fields[at].1.as_deref()),
+            }
+            .map_err(Wrong::Value)
         })
     }
 

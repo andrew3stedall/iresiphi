@@ -55,7 +55,8 @@ A row can show it, match on it, or multiply it by a value of its own. Adding it
 up would count it once per row, so a `sum` of it is refused with
 `GRAIN_VIOLATION`, as is a `sum` of a value read through a lookup. Sum it in a
 projection that ends at its own level, such as the invoice total in `invoices`
-rather than in `sales_lines`.
+rather than in `sales_lines`. The labels of a PDF that are
+[put on the rows of its tables](pdf.md#labels-on-the-rows-of-a-table) are such values too.
 
 End a separate projection at any parent or follow a different sibling array.
 Join by explicit keys. An empty array emits zero rows and leaves the parent

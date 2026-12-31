@@ -7,6 +7,7 @@ use super::super::super::pdf_settings::{DocumentFields, PdfColumn, Sought};
 use super::super::super::{LabelRead, LabelsRead, check_cancel};
 use super::super::Checked;
 use super::super::one_by_one::{After, OneByOne, Wrong};
+use super::super::takes::Take;
 use super::area::Area;
 use super::document::Seen;
 use super::frame::{Frame, from_ticks};
@@ -271,6 +272,8 @@ impl Document {
 #[derive(Default)]
 pub(super) struct Going {
     open: Option<Document>,
+    /// How many ended.
+    ended: usize,
     counts: Vec<LabelRead>,
 }
 
@@ -389,7 +392,17 @@ impl Reads<'_> {
                 counts.passed_over += label.others.found;
             }
         }
+        going.ended += 1;
         Ok(Some(own))
+    }
+
+    /// The top of the label at which a document starts on the page at a position, if one does,
+    /// and whether that is the first of the file.
+    pub(super) fn starts_on(&self, page: usize, going: &Going) -> Option<(i32, bool)> {
+        let open = going.open.as_ref().filter(|open| open.first == page)?;
+        let places = self.places(open, self.fields.starts_at?).iter();
+        let tops = places.map(|place| place.edges[1]);
+        Some((tops.min()?, going.ended == 0))
     }
 
     /// Add the record of a document.
@@ -398,19 +411,9 @@ impl Reads<'_> {
         records.number(1);
         if self.field_bboxes {
             for (at, field) in self.fields.fields.iter().enumerate() {
-                let kept = field.map(|label| own.labels[label].kept(&self.fields.labels[label]));
-                let (first, others) = match kept {
-                    Ok(Kept {
-                        value: Some((_, _, places)),
-                        ..
-                    }) => (places[0], &places[1..]),
-                    Ok(Kept {
-                        empty: Some(place), ..
-                    }) => (*place, &[][..]),
-                    _ => (Region::NOWHERE, &[][..]),
-                };
-                records.region(first);
-                for region in others {
+                let places = field.map_or(&[][..], |label| self.places(own, label));
+                records.region(places.first().copied().unwrap_or(Region::NOWHERE));
+                for region in places.iter().skip(1) {
                     records.other_region(at, *region);
                 }
             }
@@ -423,16 +426,51 @@ impl Reads<'_> {
                     return take.text(text.as_bytes(), Form::Text).map_err(Wrong::Value);
                 }
             };
-            let kept = own.labels[label].kept(&self.fields.labels[label]);
-            match &kept.value {
-                Some((_, text, _)) => take.text(text.as_bytes(), Form::Text),
-                None => take.missing(None).map_err(|error| {
-                    let name = &self.fields.labels[label].name;
-                    Box::new(error.with_remediation(why_missing(name, kept)))
-                }),
-            }
-            .map_err(Wrong::Value)
+            self.take(own, label, take).map_err(Wrong::Value)
         })
+    }
+
+    /// Add the value of the label at a position, or say why there is none.
+    pub(super) fn take(&self, own: &Document, label: usize, take: &mut Take<'_>) -> Checked<()> {
+        let sought = &self.fields.labels[label];
+        let kept = own.labels[label].kept(sought);
+        match &kept.value {
+            Some((_, text, _)) => take.text(text.as_bytes(), Form::Text),
+            None => take
+                .missing(None)
+                .map_err(|error| Box::new(error.with_remediation(why_missing(&sought.name, kept)))),
+        }
+    }
+
+    /// Where the document says the value of a label, in the order of the pages, or where it was
+    /// looked for.
+    fn places<'d>(&self, own: &'d Document, label: usize) -> &'d [Region] {
+        let kept = own.labels[label].kept(&self.fields.labels[label]);
+        match (&kept.value, &kept.empty) {
+            (Some((_, _, places)), _) => places,
+            (None, Some(place)) => std::slice::from_ref(place),
+            (None, None) => &[],
+        }
+    }
+
+    /// Those of them on one page: on that at a position, or else on the first that has some.
+    /// Many rows of a document over many pages would have too many places otherwise.
+    pub(super) fn places_near<'d>(
+        &self,
+        own: &'d Document,
+        label: usize,
+        page: usize,
+    ) -> &'d [Region] {
+        let all = self.places(own, label);
+        let of_page = |number: u32| {
+            let from = all.partition_point(|place| place.page < number);
+            let to = all.partition_point(|place| place.page <= number);
+            &all[from..to]
+        };
+        match of_page(page as u32 + 1) {
+            [] => all.first().map_or(all, |first| of_page(first.page)),
+            own => own,
+        }
     }
 
     /// What the place column of a document says.

@@ -51,7 +51,7 @@ pub use contents::{Contents, inspect, inspect_with_cancel};
 pub use contents_pages::{PageContent, PageGroup, PdfPages, ProposedLabel};
 pub use contents_table::{ColumnContents, DrawnTable, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
-pub(crate) use pdf_settings::check_pdf_binding;
+pub(crate) use pdf_settings::{check_pdf_binding, with_repeated_labels};
 pub use readings::{Nearly, Reading, Stored};
 pub use schemas::{inspect_schemas, inspect_schemas_with_cancel};
 pub use values::plain_value;
@@ -113,7 +113,7 @@ pub struct SourceRead {
     /// The tables of PDF files, when their rows are the records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tables: Option<TablesRead>,
-    /// The labels of PDF files, when each record is a document.
+    /// The labels of PDF files that are read, for each document or for the rows of its tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<LabelsRead>,
     /// Rows that were not read as records, when the binding declares any to leave out.
@@ -160,6 +160,12 @@ pub struct TablesRead {
     /// given for other tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines_below: Option<usize>,
+    /// How many documents there are, and how many of them without a row that is read. Only given
+    /// where the rows have the labels of their document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_rows: Option<usize>,
     /// How many parts on later pages were joined to the tables that they go on with. This and
     /// the three after it are only given where the binding joins tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +197,8 @@ impl TablesRead {
             read: self.read + other.read,
             passed_over: self.passed_over + other.passed_over,
             lines_below: sum(self.lines_below, other.lines_below),
+            documents: sum(self.documents, other.documents),
+            documents_without_rows: sum(self.documents_without_rows, other.documents_without_rows),
             continued_parts: sum(self.continued_parts, other.continued_parts),
             repeated_headers: sum(self.repeated_headers, other.repeated_headers),
             joined_rows: sum(self.joined_rows, other.joined_rows),
