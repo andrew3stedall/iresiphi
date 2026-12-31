@@ -140,6 +140,26 @@ impl Case {
         self
     }
 
+    /// Read each of these, `lines` or `blocks`, in place of each word.
+    pub fn mode(self, mode: &str) -> Self {
+        let (missing, id): (&[&str], _) = match mode {
+            "lines" => (&["word_id"], "line_id"),
+            "blocks" => (&["word_id", "line_id"], "block_id"),
+            _ => (&[], "word_id"),
+        };
+        let mut document: Json =
+            serde_json::from_str(&self.recipe.canonical_json().unwrap()).unwrap();
+        let source = &mut document["sources"][0];
+        for name in missing {
+            let fields = source["projection"]["fields"].as_object_mut();
+            fields.unwrap().remove(*name);
+        }
+        source["identity"] = json!(["page", id]);
+        source["grain"] = json!(["page", id]);
+        let recipe = recipe(document);
+        Self { recipe, ..self }.setting("mode", json!(mode))
+    }
+
     pub fn without(mut self, key: &str) -> Self {
         let binding = self.bindings.get_mut("words").unwrap();
         binding.settings.remove(key);

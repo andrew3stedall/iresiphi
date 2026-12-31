@@ -51,11 +51,16 @@ fn settings_are_checked_before_the_file_is_read() {
         "mdoe",
     );
     fails(&case().without("mode"), "INVALID_BINDING", "mode");
-    fails(
-        &case().setting("mode", json!("lines")),
-        "INVALID_BINDING",
-        "mode",
-    );
+    for mode in [
+        json!("a secret mode"),
+        json!("document"),
+        json!(1),
+        json!(null),
+    ] {
+        let case = case().setting("mode", mode);
+        fails(&case, "INVALID_BINDING", "words, lines, blocks");
+        assert!(!case.error().message.contains("secret"));
+    }
     fails(
         &case().setting("field_bboxes", json!("no")),
         "INVALID_BINDING",

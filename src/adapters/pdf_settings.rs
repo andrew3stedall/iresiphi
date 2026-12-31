@@ -3,6 +3,7 @@
 use super::err;
 use crate::columns::PageUnits;
 use crate::model::*;
+use crate::names::names;
 use crate::placement::column;
 use serde_json::{Value as Json, json};
 
@@ -12,7 +13,36 @@ const FIELD_BBOXES: &str = "field_bboxes";
 const UNITS: &str = "units";
 pub(super) const PDF_SETTINGS: &[&str] = &[MODE, OCR, FIELD_BBOXES, UNITS];
 
-/// What a word has. A recipe reads each by its name.
+names! {
+    /// What each record of a PDF is.
+    pub(super) enum PdfMode {
+        Words = "words",
+        Lines = "lines",
+        Blocks = "blocks",
+    }
+}
+
+impl PdfMode {
+    /// What the location of a record says between its page and its number there.
+    pub(super) const fn step(self) -> &'static str {
+        match self {
+            Self::Words => " word:",
+            Self::Lines => " line:",
+            Self::Blocks => " block:",
+        }
+    }
+
+    /// Whether a record has `column`. A block has no one line, and neither has one word.
+    fn has(self, column: WordColumn) -> bool {
+        match column {
+            WordColumn::Word => self == Self::Words,
+            WordColumn::Line => self != Self::Blocks,
+            _ => true,
+        }
+    }
+}
+
+/// What a word, line or block has. A recipe reads each by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WordColumn {
     Page,
@@ -40,10 +70,11 @@ const WORD_COLUMNS: [(&str, WordColumn); 11] = [
     ("origin", WordColumn::Origin),
 ];
 
-/// What a binding says about how a PDF is read. Its only mode is `words`, and it always
-/// reads the text that the file itself has.
+/// What a binding says about how a PDF is read. It always reads the text that the file itself
+/// has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PdfSettings {
+    pub(super) mode: PdfMode,
     /// Whether each record keeps where on the page it is, for the evidence.
     pub(super) field_bboxes: bool,
     pub(super) units: PageUnits,
@@ -53,7 +84,7 @@ impl PdfSettings {
     /// All settings, with those that the binding leaves out.
     pub(super) fn describe(self) -> [(&'static str, Json); 4] {
         [
-            (MODE, json!("words")),
+            (MODE, json!(self.mode)),
             (OCR, json!("never")),
             (FIELD_BBOXES, json!(self.field_bboxes)),
             (UNITS, json!(self.units)),
@@ -95,9 +126,12 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
             "a PDF source is read from one file, not from a list of files".into(),
         ));
     }
-    if settings.get(MODE).and_then(Json::as_str) != Some("words") {
-        return Err(invalid("a PDF binding must set mode to \"words\"".into()));
-    }
+    let mode = settings.get(MODE).and_then(Json::as_str);
+    let mode = mode.and_then(PdfMode::named).ok_or_else(|| {
+        let known: Vec<_> = PdfMode::ALL.iter().map(|each| each.as_str()).collect();
+        let known = known.join(", ");
+        invalid(format!("a PDF binding must set mode to one of {known}"))
+    })?;
     let field_bboxes = match settings.get(FIELD_BBOXES) {
         None => true,
         Some(Json::Bool(keeps)) => *keeps,
@@ -113,6 +147,7 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
     let ocr = settings.get(OCR).map(Json::as_str);
     match ocr {
         Some(Some("never")) => Ok(PdfSettings {
+            mode,
             field_bboxes,
             units,
         }),
@@ -130,17 +165,18 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
     }
 }
 
-/// The column that each field of `source` reads.
-pub(super) fn word_columns(source: &Source) -> Result<Vec<WordColumn>> {
+/// The column that each field of `source` reads, when each record is one of `mode`.
+pub(super) fn word_columns(source: &Source, mode: PdfMode) -> Result<Vec<WordColumn>> {
     let fields = source.projection.fields.iter();
+    let of_mode = || WORD_COLUMNS.iter().filter(|(_, column)| mode.has(*column));
     let columns = fields.map(|(name, field)| {
         let path = column(Adapter::Pdf, field);
-        let known = WORD_COLUMNS.iter().find(|(known, _)| *known == path);
+        let known = of_mode().find(|(known, _)| *known == path);
         known.map(|(_, column)| *column).ok_or_else(|| {
-            let known: Vec<_> = WORD_COLUMNS.iter().map(|(known, _)| *known).collect();
+            let known: Vec<_> = of_mode().map(|(known, _)| *known).collect();
             err(
                 "INVALID_PROJECTION",
-                format!("field {name} reads {path}, which the words of a PDF do not have"),
+                format!("field {name} reads {path}, which the {mode} of a PDF do not have"),
             )
             .with_remediation(format!("Read one of {}.", known.join(", ")))
         })

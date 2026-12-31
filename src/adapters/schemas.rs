@@ -84,7 +84,10 @@ pub fn inspect_schemas_with_cancel(
         if binding.adapter == Adapter::Pdf {
             let subject = |e| tag_source(e, &source.id).with_check("source_schema");
             check_settings(binding).map_err(subject)?;
-            super::pdf_settings::word_columns(source).map_err(subject)?;
+            let mode = super::pdf_settings::pdf_settings(binding)
+                .map_err(subject)?
+                .mode;
+            super::pdf_settings::word_columns(source, mode).map_err(subject)?;
             continue;
         }
         if binding.adapter == Adapter::Postgres {

@@ -50,6 +50,10 @@ async function files(recipe: Recipe) {
   pdf('a.pdf', {mode: 'words'});
   // @ts-expect-error text in scans is not recognized yet
   pdf('a.pdf', {mode: 'words', ocr: 'auto'});
+  pdf('a.pdf', {mode: 'lines', ocr: 'never'});
+  pdf('a.pdf', {mode: 'blocks', ocr: 'never'});
+  // @ts-expect-error a page is no record
+  pdf('a.pdf', {mode: 'pages', ocr: 'never'});
   // @ts-expect-error what is a record has to be said
   pdf('a.pdf', {ocr: 'never'});
   pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'normalized'});

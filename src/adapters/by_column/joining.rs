@@ -10,6 +10,7 @@ use crate::adapters::{
     leave_out::LEAVE_OUT,
     loading::{Load, Outcome},
     micros,
+    pdf_settings::{PdfMode, pdf_settings},
     schemas::UnreadNames,
     tag_source,
     values::projected_names,
@@ -183,10 +184,13 @@ impl<'a, 'r> Reading<'a, 'r> {
             Layout::Arrays => ("record:".to_owned(), 0),
             // Each record of a table has a number of its own.
             Layout::Tables => ("rowid:".to_owned(), 0),
-            // Each page numbers its words itself.
+            // Each page numbers its words, lines and blocks itself.
             Layout::Pdf => {
+                // A binding that says something wrong has no records.
+                let settings = pdf_settings(self.group.sources[at].1);
+                let mode = settings.map_or(PdfMode::Words, |settings| settings.mode);
                 return Steps {
-                    before: vec!["page:".to_owned(), " word:".to_owned()],
+                    before: vec!["page:".to_owned(), mode.step().to_owned()],
                     first: 1,
                     is_signed: false,
                 };

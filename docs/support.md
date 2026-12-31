@@ -77,7 +77,7 @@ Silicon, and Windows x86_64.
 | CSV, with an explicit dialect | Supported | Yes |
 | XLSX, with a sheet, named range or table and its header row | Supported | Yes |
 | One table of a SQLite file | Supported | Yes |
-| Words of a PDF file that has text ([pdf.md](pdf.md)) | Experimental. Included in PyPI wheels, and in Rust with the `pdf` feature | Yes |
+| Words, lines and blocks of a PDF file that has text ([pdf.md](pdf.md)) | Experimental. Included in PyPI wheels, and in Rust with the `pdf` feature | Yes |
 | Parquet files and Arrow IPC files or streams | Experimental | No: the wheel suite needs PyArrow, which the offline check does not install. The Rust suite reads them. |
 | PyArrow tables, pandas and Polars dataframes (`arrow_table`) | Experimental | No: needs PyArrow |
 | PostgreSQL tables and views over TCP or a local Unix socket | Experimental, included in PyPI wheels | No, requires a live server |

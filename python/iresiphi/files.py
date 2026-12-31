@@ -216,10 +216,10 @@ def sqlite(path: Path, *, table: str | None = None, timezone: DateFormat | None 
     return _file(path, "sqlite", table=table, timezone=timezone)
 
 
-def pdf(path: Path, *, mode: Literal["words"], ocr: Literal["never"],
+def pdf(path: Path, *, mode: Literal["words", "lines", "blocks"], ocr: Literal["never"],
         field_bboxes: bool = True,
         units: Literal["points", "normalized"] = "points") -> dict[str, Any]:
-    """The words of a PDF file, each a record with its page and its box.
+    """The words, lines or blocks of a PDF file, each a record with its page and its box.
 
     Experimental. Only text that the file itself has is read, which ``ocr="never"`` says.
     Invisible text is left out, so a scan that was made searchable gives no records and no

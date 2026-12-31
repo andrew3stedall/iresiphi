@@ -1,6 +1,6 @@
 # PDF sources
 
-A source can be the words of a PDF file. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
+A source can be the words, lines or blocks of a PDF file. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
 
 PDF sources are experimental. The Python wheels and the Node package read them. A Rust program turns on the optional `pdf` feature:
 
@@ -27,25 +27,33 @@ The [Python reference](wiki/builders/runtime-bindings-policy.md#pdf) has an exam
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
-| `mode` | `"words"`, required | Each word is a record |
+| `mode` | `"words"`, `"lines"` or `"blocks"`, required | What each record is. See [What a record has](#what-a-record-has) |
 | `ocr` | `"never"`, required | Read only the text that the file has. The default will be `"auto"`, which does not work yet, so leaving it out fails with `UNSUPPORTED_OPERATION`, as do `"auto"` and `"always"` |
 | `field_bboxes` (`fieldBboxes` in TypeScript) | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
 | `units` | `"points"` (default), `"normalized"` | What the edges of a word are measured in. See [Places on a page](#places-on-a-page) |
 
 A source is read from one file. Other settings, other values and lists of files fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. `inspect` does not work for PDF files yet.
 
-## What a word has
+## What a record has
+
+Each mode has these columns:
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `page` | `int64` | The number of the page, from 1 |
-| `block_id`, `line_id`, `word_id` | `int64` | The number of the block, line and word, from 1 on each page |
-| `text` | `string` | The word |
+| `block_id` | `int64` | The number of the block, from 1 on each page |
+| `line_id` | `int64` | The number of the line, from 1 on each page. Not for blocks |
+| `word_id` | `int64` | The number of the word, from 1 on each page. Only for words |
+| `text` | `string` | The word, or all words of the line or block |
 | `x0`, `y0`, `x1`, `y1` | `decimal` | The left, top, right and bottom edges, from the top left of the [visible page](#places-on-a-page) |
 | `confidence` | `decimal` | Null, because nothing was recognized. Declare it `nullable` |
 | `origin` | `string` | `native`, for text that the file has |
 
-`page` and `word_id` together identify a word. A field that reads any other column fails with `INVALID_PROJECTION`.
+A word is identified by `page` and `word_id`, a line by `page` and `line_id`, and a block by `page` and `block_id`. A field that reads any other column, or one that the mode does not have, fails with `INVALID_PROJECTION`.
+
+Lines and blocks are made of the same words as in `"words"`, and have the same numbers. So records of one mode can be looked up from another, when a recipe has a source for each. The words of a line have one space between them, and the lines of a block are separated by a newline (`\n`). The box of a line or block encloses the boxes of its words. `limits.field_bytes` holds for the whole text of a record.
+
+**A line goes across the whole page.** Where columns of text are beside each other, it has words of all of them, and so does a block.
 
 A box is as tall as the font says its text is, and as wide as the text moves on by. So `..` has the same height as `WW`. When several fonts of a page and its forms fit a text equally well, the box is as tall as the tallest of them.
 
@@ -64,12 +72,12 @@ A letter whose box is at least partly on the visible page is read, and one that 
 
 The text of an annotation, such as a stamp or a form field, is placed as part of the page. **On a rotated page, an annotation that is marked to stay upright gets the wrong place**, as if it were rotated too.
 
-## How words are put together
+## How words, lines and blocks are put together
 
 - A word ends at a space, and where the gap to the next letter is more than a tenth of the font size. Letters that are moved closer together stay in one word.
 - Text that is drawn again at almost the same place, to make it bold, is read once.
 - Words are on one line when their baselines are at most half the font size apart. Smaller text that is raised or lowered beside a word, such as the number of a note, is on the line of that word, but is a word of its own. So `12.50` with a note 2 is not read as `12.502`.
-- Text that runs up or down the page is put in order like all other text, from the top down, so the words of a line that runs up come last first.
+- Text that runs up or down the page is put in order like all other text, from the top down. So each of its words is a line of its own, and those of a line that runs up come last first.
 - A block ends where the gap to the next line is higher than the taller of the two lines.
 - Lines are read from the top down, and each from the left. **Columns of text beside each other are read across, row by row.** Use the coordinates to tell them apart.
 
@@ -90,7 +98,7 @@ A file that is no PDF, that lacks pages it should have, or that has a page whose
 
 ## Evidence
 
-A record is located as `page:2 word:14`. Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
+A record is located as `page:2 word:14`, `page:2 line:3` or `page:2 block:1`. Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
 
 ```json
 "field_locations": {

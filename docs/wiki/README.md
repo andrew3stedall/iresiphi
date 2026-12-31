@@ -114,6 +114,6 @@ Keep these invariants in mind when writing or generating Iresiphi code:
 - [Dataset modeling guide](../modeling.md). Worked multi-source scenarios (invoice reconciliation, order payments and shipments, grain changes).
 - [Trace a result back to its inputs](../reconciliation.md). Tracing invoice lines through mappings, rates, and evidence.
 - [Explicit populations and allocation](../allocation.md). Period populations, completeness, and conservation-checked allocation.
-- [PDF sources](../pdf.md). Reading the words of PDF files, and where each is on its page.
+- [PDF sources](../pdf.md). Reading the words, lines or blocks of PDF files, and where each is on its page.
 - [SQLite sources](../sqlite.md). Reading ordinary rowid tables from SQLite files.
 - [Developer preview guide](../preview.md). Supported feature matrix, limits, and unresolved comparison contracts.

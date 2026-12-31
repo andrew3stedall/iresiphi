@@ -64,6 +64,33 @@ fn words() -> Recipe {
     }))
 }
 
+/// What each record of `file` is in another mode, with a recipe that reads all of it.
+fn of_mode(file: &Path, mode: &str) -> Json {
+    let case = Case::new(&std::fs::read(file).unwrap()).mode(mode);
+    let mut recipe: Json = serde_json::from_str(&case.recipe.canonical_json().unwrap()).unwrap();
+    let fields = recipe["sources"][0]["projection"]["fields"].as_object();
+    let columns = fields.unwrap().keys().map(
+        |name| json!({"name":name,"expr":{"op":"field","source":"words","field":name,"path":[]}}),
+    );
+    recipe["outputs"][0]["columns"] = columns.collect();
+    let case = Case {
+        recipe: support::recipe(recipe),
+        ..case
+    };
+    let report = case.run();
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
+    json!({
+        "canonical_json": case.recipe.canonical_json().unwrap(),
+        "rows": report.tables["texts"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "primary": placed(&report.evidence, "source"),
+    })
+}
+
 /// What a run says of `file`, with the binding of the words as `change` leaves it.
 fn read(file: &Path, change: impl FnOnce(&mut Binding)) -> RunReport {
     let mut words = binding(file);
@@ -125,6 +152,7 @@ fn parity(file: &Path) -> Json {
             "field_locations": normalized.evidence[0]["field_locations"],
             "formats": normalized.manifest["sources"]["words"]["formats"],
         },
+        "modes": {"lines": of_mode(file, "lines"), "blocks": of_mode(file, "blocks")},
         "diagnostics": diagnostics.collect::<Vec<_>>(),
         "cut_off_at": CUT_OFF_AT,
         "errors": {
@@ -159,6 +187,9 @@ fn rust_reads_what_python_and_node_do() {
     let normalized = &actual["normalized"]["rows"][0];
     let edges = ["x0", "y0", "x1", "y1"].map(|name| normalized[name]["value"].clone());
     assert_eq!(edges, ["0.117647", "0.080030", "0.179765", "0.094045"]);
+    let line = &actual["modes"]["lines"]["rows"][2];
+    assert_eq!(line["text"]["value"], "Freight 1.10 caf\u{e9}");
+    assert_eq!(line["x1"]["value"], "322.68");
     let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
     if bless {
         std::fs::write(&golden, &written).unwrap();

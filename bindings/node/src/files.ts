@@ -225,8 +225,8 @@ export function sqlite(path: string, options: {table?: string; timezone?: string
 
 /** How a PDF is read. */
 export type PdfOptions = {
-  /** What is a record: each word. */
-  mode: 'words';
+  /** What is a record: each word, line or block. */
+  mode: 'words' | 'lines' | 'blocks';
   /** Only text that the file itself has is read. */
   ocr: 'never';
   /** Whether the evidence says where on the page each field comes from. It does unless this is false, which takes less memory. */
@@ -236,7 +236,7 @@ export type PdfOptions = {
 };
 
 /**
- * The words of a PDF file, each a record with its page and its box.
+ * The words, lines or blocks of a PDF file, each a record with its page and its box.
  *
  * Experimental. Invisible text is left out, so a scan that was made searchable gives no
  * records and no error. See docs/pdf.md.

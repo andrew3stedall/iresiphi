@@ -66,6 +66,18 @@ test('the places can be parts of the page', async t => {
   assert.deepEqual(plain(result.manifest.sources.words.formats), normalized.formats);
 });
 
+test('a record can be a line or block', async t => {
+  assert.deepEqual(Object.keys(golden.modes).sort(), ['blocks', 'lines']);
+  for (const [mode, expected] of Object.entries(golden.modes)) {
+    const recipe = new rsp.Recipe(expected.canonical_json);
+    t.after(() => recipe.close());
+    const result = await rsp.run(recipe, {words: words({mode})}, {policy: {evidence: 'full'}});
+    t.after(() => result.close());
+    assert.deepEqual([...result.rows('texts')], typed(expected.rows));
+    assert.deepEqual(placed(result.evidence(), 'source'), expected.primary);
+  }
+});
+
 test('a PDF that cannot be read fails as in Rust and Python', async t => {
   const failure = async binding => {
     const error = await run(t, binding).then(() => assert.fail('the run succeeded'), error => error);

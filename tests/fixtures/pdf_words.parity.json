@@ -424,6 +424,1024 @@
     "ocr": "never",
     "units": "points"
   },
+  "modes": {
+    "blocks": {
+      "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"words\",\"outputs\":[{\"aggregates\":[],\"anchor\":\"words\",\"columns\":[{\"expr\":{\"field\":\"block_id\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"block_id\"},{\"expr\":{\"field\":\"confidence\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"confidence\"},{\"expr\":{\"field\":\"origin\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"origin\"},{\"expr\":{\"field\":\"page\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"page\"},{\"expr\":{\"field\":\"text\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"text\"},{\"expr\":{\"field\":\"x0\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"x0\"},{\"expr\":{\"field\":\"x1\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"x1\"},{\"expr\":{\"field\":\"y0\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"y0\"},{\"expr\":{\"field\":\"y1\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"y1\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"texts\"}],\"relationships\":[],\"required_capabilities\":[],\"sources\":[{\"grain\":[\"page\",\"block_id\"],\"id\":\"words\",\"identity\":[\"page\",\"block_id\"],\"projection\":{\"array\":null,\"fields\":{\"block_id\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"block_id\"},\"confidence\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":true,\"path\":\"confidence\"},\"origin\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"origin\"},\"page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"page\"},\"text\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"text\"},\"x0\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"x0\"},\"x1\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"x1\"},\"y0\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"y0\"},\"y1\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"y1\"}}}}]}",
+      "primary": [
+        {
+          "field_locations": {
+            "block_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "confidence": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "origin": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "page": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "text": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ]
+          },
+          "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+          "location": "page:1 block:1",
+          "source": "words"
+        },
+        {
+          "field_locations": {
+            "block_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "confidence": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "origin": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "page": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "text": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ]
+          },
+          "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+          "location": "page:1 block:2",
+          "source": "words"
+        },
+        {
+          "field_locations": {
+            "block_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "confidence": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "origin": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "page": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "text": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "x0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "x1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "y0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "y1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ]
+          },
+          "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+          "location": "page:2 block:1",
+          "source": "words"
+        }
+      ],
+      "rows": [
+        {
+          "_reason": {
+            "kind": "null"
+          },
+          "_status": {
+            "kind": "string",
+            "value": "matched"
+          },
+          "block_id": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "confidence": {
+            "kind": "null"
+          },
+          "origin": {
+            "kind": "string",
+            "value": "native"
+          },
+          "page": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "text": {
+            "kind": "string",
+            "value": "Invoice INV-7"
+          },
+          "x0": {
+            "kind": "decimal",
+            "value": "72.00"
+          },
+          "x1": {
+            "kind": "decimal",
+            "value": "144.02"
+          },
+          "y0": {
+            "kind": "decimal",
+            "value": "63.38"
+          },
+          "y1": {
+            "kind": "decimal",
+            "value": "74.48"
+          }
+        },
+        {
+          "_reason": {
+            "kind": "null"
+          },
+          "_status": {
+            "kind": "string",
+            "value": "matched"
+          },
+          "block_id": {
+            "kind": "int64",
+            "value": "2"
+          },
+          "confidence": {
+            "kind": "null"
+          },
+          "origin": {
+            "kind": "string",
+            "value": "native"
+          },
+          "page": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "text": {
+            "kind": "string",
+            "value": "Freight 12.50"
+          },
+          "x0": {
+            "kind": "decimal",
+            "value": "72.00"
+          },
+          "x1": {
+            "kind": "decimal",
+            "value": "142.70"
+          },
+          "y0": {
+            "kind": "decimal",
+            "value": "91.38"
+          },
+          "y1": {
+            "kind": "decimal",
+            "value": "102.48"
+          }
+        },
+        {
+          "_reason": {
+            "kind": "null"
+          },
+          "_status": {
+            "kind": "string",
+            "value": "matched"
+          },
+          "block_id": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "confidence": {
+            "kind": "null"
+          },
+          "origin": {
+            "kind": "string",
+            "value": "native"
+          },
+          "page": {
+            "kind": "int64",
+            "value": "2"
+          },
+          "text": {
+            "kind": "string",
+            "value": "Freight 1.10 café"
+          },
+          "x0": {
+            "kind": "decimal",
+            "value": "72.00"
+          },
+          "x1": {
+            "kind": "decimal",
+            "value": "322.68"
+          },
+          "y0": {
+            "kind": "decimal",
+            "value": "63.38"
+          },
+          "y1": {
+            "kind": "decimal",
+            "value": "74.48"
+          }
+        }
+      ]
+    },
+    "lines": {
+      "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"words\",\"outputs\":[{\"aggregates\":[],\"anchor\":\"words\",\"columns\":[{\"expr\":{\"field\":\"block_id\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"block_id\"},{\"expr\":{\"field\":\"confidence\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"confidence\"},{\"expr\":{\"field\":\"line_id\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"line_id\"},{\"expr\":{\"field\":\"origin\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"origin\"},{\"expr\":{\"field\":\"page\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"page\"},{\"expr\":{\"field\":\"text\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"text\"},{\"expr\":{\"field\":\"x0\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"x0\"},{\"expr\":{\"field\":\"x1\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"x1\"},{\"expr\":{\"field\":\"y0\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"y0\"},{\"expr\":{\"field\":\"y1\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"y1\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"texts\"}],\"relationships\":[],\"required_capabilities\":[],\"sources\":[{\"grain\":[\"page\",\"line_id\"],\"id\":\"words\",\"identity\":[\"page\",\"line_id\"],\"projection\":{\"array\":null,\"fields\":{\"block_id\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"block_id\"},\"confidence\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":true,\"path\":\"confidence\"},\"line_id\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"line_id\"},\"origin\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"origin\"},\"page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"page\"},\"text\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"text\"},\"x0\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"x0\"},\"x1\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"x1\"},\"y0\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"y0\"},\"y1\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"y1\"}}}}]}",
+      "primary": [
+        {
+          "field_locations": {
+            "block_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "confidence": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "line_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "origin": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "page": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "text": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "144.02",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ]
+          },
+          "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+          "location": "page:1 line:1",
+          "source": "words"
+        },
+        {
+          "field_locations": {
+            "block_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "confidence": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "line_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "origin": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "page": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "text": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "x1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ],
+            "y1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "91.38",
+                  "142.70",
+                  "102.48"
+                ],
+                "origin": "native",
+                "page": 1
+              }
+            ]
+          },
+          "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+          "location": "page:1 line:2",
+          "source": "words"
+        },
+        {
+          "field_locations": {
+            "block_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "confidence": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "line_id": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "origin": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "page": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "text": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "x0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "x1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "y0": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ],
+            "y1": [
+              {
+                "bbox": [
+                  "72.00",
+                  "63.38",
+                  "322.68",
+                  "74.48"
+                ],
+                "origin": "native",
+                "page": 2
+              }
+            ]
+          },
+          "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+          "location": "page:2 line:1",
+          "source": "words"
+        }
+      ],
+      "rows": [
+        {
+          "_reason": {
+            "kind": "null"
+          },
+          "_status": {
+            "kind": "string",
+            "value": "matched"
+          },
+          "block_id": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "confidence": {
+            "kind": "null"
+          },
+          "line_id": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "origin": {
+            "kind": "string",
+            "value": "native"
+          },
+          "page": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "text": {
+            "kind": "string",
+            "value": "Invoice INV-7"
+          },
+          "x0": {
+            "kind": "decimal",
+            "value": "72.00"
+          },
+          "x1": {
+            "kind": "decimal",
+            "value": "144.02"
+          },
+          "y0": {
+            "kind": "decimal",
+            "value": "63.38"
+          },
+          "y1": {
+            "kind": "decimal",
+            "value": "74.48"
+          }
+        },
+        {
+          "_reason": {
+            "kind": "null"
+          },
+          "_status": {
+            "kind": "string",
+            "value": "matched"
+          },
+          "block_id": {
+            "kind": "int64",
+            "value": "2"
+          },
+          "confidence": {
+            "kind": "null"
+          },
+          "line_id": {
+            "kind": "int64",
+            "value": "2"
+          },
+          "origin": {
+            "kind": "string",
+            "value": "native"
+          },
+          "page": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "text": {
+            "kind": "string",
+            "value": "Freight 12.50"
+          },
+          "x0": {
+            "kind": "decimal",
+            "value": "72.00"
+          },
+          "x1": {
+            "kind": "decimal",
+            "value": "142.70"
+          },
+          "y0": {
+            "kind": "decimal",
+            "value": "91.38"
+          },
+          "y1": {
+            "kind": "decimal",
+            "value": "102.48"
+          }
+        },
+        {
+          "_reason": {
+            "kind": "null"
+          },
+          "_status": {
+            "kind": "string",
+            "value": "matched"
+          },
+          "block_id": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "confidence": {
+            "kind": "null"
+          },
+          "line_id": {
+            "kind": "int64",
+            "value": "1"
+          },
+          "origin": {
+            "kind": "string",
+            "value": "native"
+          },
+          "page": {
+            "kind": "int64",
+            "value": "2"
+          },
+          "text": {
+            "kind": "string",
+            "value": "Freight 1.10 café"
+          },
+          "x0": {
+            "kind": "decimal",
+            "value": "72.00"
+          },
+          "x1": {
+            "kind": "decimal",
+            "value": "322.68"
+          },
+          "y0": {
+            "kind": "decimal",
+            "value": "63.38"
+          },
+          "y1": {
+            "kind": "decimal",
+            "value": "74.48"
+          }
+        }
+      ]
+    }
+  },
   "normalized": {
     "field_locations": {
       "block_id": [

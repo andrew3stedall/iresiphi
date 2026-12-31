@@ -78,6 +78,14 @@ class Pdf(unittest.TestCase):
             self.assertEqual(result.evidence()[0]['field_locations'], golden['field_locations'])
             self.assertEqual(result.manifest['sources']['words']['formats'], golden['formats'])
 
+    def test_a_record_can_be_a_line_or_block(self):
+        self.assertEqual(set(GOLDEN['modes']), {'lines', 'blocks'})
+        for mode, golden in GOLDEN['modes'].items():
+            recipe = rsp.Recipe(golden['canonical_json'])
+            with rsp.run(recipe, {'words': words(mode=mode)}, rsp.policy(evidence='full')) as result:
+                self.assertEqual(list(result.rows('texts')), [plain(row) for row in golden['rows']])
+                self.assertEqual(placed(result.evidence(), 'source'), golden['primary'])
+
     def failure(self, binding):
         with self.assertRaises(rsp.IresiphiError) as raised:
             run(binding)
