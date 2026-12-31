@@ -79,7 +79,7 @@ class Line(rsp.Record, identity=["page", "table", "row"]):
 rsp.pdf("invoice.pdf", mode="table", ocr="never", number_format={"thousands": ","})
 ```
 
-**Lines divide the cells, unless the binding says otherwise.** There have to be drawn lines, or colored areas, between the columns and between the rows. For a table that is set apart only by space, see [Tables without lines](#tables-without-lines). A table that goes on over several pages is a table on each of them.
+**Lines divide the cells, unless the binding says otherwise.** There have to be drawn lines, or colored areas, between the columns and between the rows. For a table that is set apart only by space, see [Tables without lines](#tables-without-lines). A table that goes on over several pages is a table on each of them, unless the binding [joins them](#tables-over-several-pages).
 
 Beside its columns, a table has `file`, `page`, `table` and `row`, all `int64`. `table` counts the tables of a page from the top down, also those that are not read. `row` counts the rows of the table with its headings, so the first record is usually row 2. If the table itself has a column with one of these names and the recipe reads that name, the run fails: name the columns with `columns`.
 
@@ -131,7 +131,7 @@ No row is left out by itself. These fail with `INVALID_PDF`, and the message nam
 
 ### Which tables are read
 
-Every table that has all columns the recipe and the binding name is read. Other tables are passed over, and the manifest counts both in `tables`: `{"read": 3, "passed_over": 1}`. **A table without the names that is as wide as one that is read fails** with `INVALID_PROJECTION`, because it may be the rest of that table on the next page. Name the columns with `columns`, or leave the table out:
+Every table that has all columns the recipe and the binding name is read. Other tables are passed over, and the manifest counts both in `tables`: `{"read": 3, "passed_over": 1}`. **A table without the names that is as wide as one that is read fails** with `INVALID_PROJECTION`, because it may be the rest of that table on the next page. [Join the two](#tables-over-several-pages), or leave the table out:
 
 | Setting | Meaning |
 | --- | --- |
@@ -180,7 +180,42 @@ The table ends at a gap that is much higher than those between its rows. What is
 - a line has text in only one column, and `wrapped_columns` does not say whether it goes on with a row
 - text is beside the table, on the same line as a row. Leave it out with `crop`
 - a line below the gap fits the columns, so the table may go on there
-- a later page has text that fits the columns, but not the names
+- a later page has text that fits the columns, but not the names. Join the pages with `continuation`, or leave it out with `pages`
+- a text by itself is further below the last row than the rows are from each other, so it can be the foot of the page
+
+### Tables over several pages
+
+`continuation` says when the first table of a page goes on with the last one of the page before:
+
+| `continuation` | The two are one table when |
+| --- | --- |
+| `"none"` | Never, which is the default |
+| `"repeated_header"` | the names of the columns are there again, and are all the same |
+| `"same_columns"` | the columns are at the same places. The names can be there again or not |
+
+```python
+rsp.pdf("orders.pdf", mode="table", ocr="never", continuation="same_columns",
+        repeated_columns=["Order"], wrapped_columns=["Item"],
+        leave_out={"Order": {"starts_with": "Carried forward"}}, stop_at={"Order": "Total"})
+```
+
+`stop_at` names the row that ends the table, in the same way as `leave_out`. That row and all below it in the table are not read, and no later page goes on with it. Without it, two tables with the same names on pages after each other are joined, also when both are complete.
+
+**What a page break cuts is put together:**
+
+- An empty cell at the top of a page has the last value of the page before, for a column in `repeated_columns`. With lines drawn, that is only the top cell and the rows it covers.
+- A row at the top of a page that only has text in `wrapped_columns` is the rest of the last row before it. For this, `wrapped_columns` can be set for tables with lines between the rows too.
+
+`page` and `table` of all records are those of the place where the table starts, and `row` counts on over the pages, with the names once. The [evidence](#evidence) has the page where each record really is. The manifest counts in `tables` how many parts were joined (`continued_parts`), how many of them had the names again (`repeated_headers`), the rows that were put together (`joined_rows`), and the tables that `stop_at` ended (`stopped`) with the rows not read there (`stopped_rows`). `lines_above` counts the lines of text above the later parts of a table without lines. `inspect` shows the joined parts as one table.
+
+These fail, and nothing is joined by a guess:
+
+- the first rows of a page have some of the names of the table before, but not all
+- the texts of a page are not in the columns of the table that they seem to go on with
+- a line has text where the columns are, but too few texts to tell that it is a row. So a page with only the rest of a row fails when the table has no lines
+- text at the top of a page can belong to the row below it as well as to the last one of the page before
+
+A single text where the first column starts looks like any other text of a page. If a page has nothing else of a table without lines, it is not read, and counts in `lines_below`.
 
 ### How the lines are found
 
@@ -318,4 +353,4 @@ A record is located as `page:2 word:14`, `page:2 line:3`, `page:2 block:1` or `p
 }
 ```
 
-`bbox` has the left, top, right and bottom edges, as in the columns. For a table it is that of the cell, and of the whole row for `file`, `page`, `table` and `row`. Sources that are not PDF files have no `field_locations`.
+`bbox` has the left, top, right and bottom edges, as in the columns. For a table it is that of the cell, and of the whole row for `file`, `page`, `table` and `row`. A row that goes over a page break has a place on each page for these, and for the columns with text on both. Sources that are not PDF files have no `field_locations`.

@@ -239,6 +239,8 @@ export type Length = number | string;
 /** The left, top, right and bottom edges, from the top left of the visible page, in `units`. */
 export type Box = readonly [Length, Length, Length, Length];
 
+/** How a table goes on over several pages: not at all, where its names are there again, or where its columns are at the same places. */
+export type Continuation = 'none' | 'repeated_header' | 'same_columns';
 /** What divides the columns or rows of a table. */
 export type TableStrategy = 'lines' | 'lines_strict' | 'text' | 'explicit';
 
@@ -257,6 +259,10 @@ export type PdfTableOptions = PdfText & {
   /** The columns whose text can go on over several lines of a row, for rows without lines between them. */
   wrappedColumns?: readonly string[];
   leaveOut?: LeaveOut;
+  /** Whether the first table of a page goes on with the last one of the page before. */
+  continuation?: Continuation;
+  /** The row where a table ends, by its text. That row and what is below it are not read. */
+  stopAt?: LeaveOut;
   /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
   pages?: readonly (number | string)[];
   /** Read only this table of each page, from 1. */
@@ -309,7 +315,8 @@ export function pdf(path: Files, options: PdfOptions): Binding {
   const table = others as Omit<PdfTableOptions, keyof PdfText | 'mode'>;
   return file(path, 'pdf', {
     ...settings, header_row: table.headerRow, header_rows: table.headerRows, columns: table.columns,
-    repeated_columns: table.repeatedColumns, wrapped_columns: table.wrappedColumns, leave_out: table.leaveOut, pages: table.pages, table_index: table.tableIndex,
+    repeated_columns: table.repeatedColumns, wrapped_columns: table.wrappedColumns, leave_out: table.leaveOut,
+    continuation: table.continuation, stop_at: table.stopAt, pages: table.pages, table_index: table.tableIndex,
     crop: table.crop, within_bbox: table.withinBbox, outside_bbox: table.outsideBbox,
     vertical_strategy: table.verticalStrategy, horizontal_strategy: table.horizontalStrategy,
     explicit_vertical_lines: table.explicitVerticalLines, explicit_horizontal_lines: table.explicitHorizontalLines,
@@ -317,7 +324,7 @@ export function pdf(path: Files, options: PdfOptions): Binding {
     intersection_tolerance: table.intersectionTolerance, edge_min_length: table.edgeMinLength, ...written(table)});
 }
 const tableAllowed = [
-  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'wrappedColumns', 'leaveOut', 'pages', 'tableIndex', 'crop',
+  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'wrappedColumns', 'leaveOut', 'continuation', 'stopAt', 'pages', 'tableIndex', 'crop',
   'withinBbox', 'outsideBbox', 'verticalStrategy', 'horizontalStrategy', 'explicitVerticalLines', 'explicitHorizontalLines',
   'snapTolerance', 'joinTolerance', 'intersectionTolerance', 'edgeMinLength'];
 

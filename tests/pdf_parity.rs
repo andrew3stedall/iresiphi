@@ -6,6 +6,7 @@
 //! `pdf_inspect.pdf` and `pdf_inspect.parity.json` are the same for what `inspect` says of a file.
 //! `pdf_tables.pdf` and `pdf_tables.parity.json` are the same for its tables, with merged cells.
 //! `pdf_text_tables.pdf` and `pdf_text_tables.parity.json` are the same for a table without lines.
+//! `pdf_long_tables.pdf` and `pdf_long_tables.parity.json` are the same for one over three pages.
 //! Make these files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
 #![cfg(feature = "pdf")]
 #[path = "support/pdf_tables.rs"]
@@ -450,6 +451,129 @@ fn rust_reads_the_table_without_lines_that_python_and_node_do() {
     ];
     assert_eq!(json!(rows), json!(wanted));
     assert_eq!(actual["source"]["left_out"], 1);
+    if bless {
+        let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&golden, written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}
+
+/// An order list over three pages. The names of its columns are not on the last one, a page break
+/// goes through a row, and one order has rows on two pages.
+fn long_contents() -> [String; 3] {
+    let table = |rows: &[[&str; 3]]| {
+        let bottom = 100.0 + 20.0 * rows.len() as f64;
+        let mut content = drawn::level(100.0, 50.0, 450.0) + &drawn::level(bottom, 50.0, 450.0);
+        content.extend([50.0, 150.0, 350.0, 450.0].map(|x| drawn::upright(x, 100.0, bottom)));
+        for (at, row) in rows.iter().enumerate().skip(1) {
+            // A cell with an order goes down to the next one, or to the end of the page.
+            let goes_on = row[0].is_empty() && rows[at - 1][0] != "Order";
+            let left = if goes_on { 150.0 } else { 50.0 };
+            content += &drawn::level(100.0 + 20.0 * at as f64, left, 450.0);
+        }
+        for (down, row) in (114..).step_by(20).zip(rows) {
+            let texts = [55, 155, 355].into_iter().zip(row);
+            let texts = texts.filter(|(_, text)| !text.is_empty());
+            content.extend(texts.map(|(x, text)| at(x, down, text)));
+        }
+        content
+    };
+    let names = ["Order", "Item", "Amount"];
+    [
+        table(&[
+            names,
+            ["A1", "Hex bolt M8", "4.00"],
+            ["", "Threaded rod", "1,250.50"],
+            ["Carried forward", "", "1,254.50"],
+        ]),
+        table(&[
+            names,
+            ["", "zinc plated", ""],
+            ["", "Washer", "3.00"],
+            ["B2", "Wall anchor", "10.00"],
+        ]),
+        table(&[
+            ["", "Drill", "20.00"],
+            ["Total", "", "1,287.50"],
+            ["Paid", "", "0.00"],
+        ]),
+    ]
+}
+
+#[test]
+fn rust_reads_the_table_over_several_pages_that_python_and_node_do() {
+    let (pdf, golden) = (
+        fixture("pdf_long_tables.pdf"),
+        fixture("pdf_long_tables.parity.json"),
+    );
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    let contents = long_contents();
+    let document = pages(
+        HELVETICA,
+        &contents.each_ref().map(|page| ("", page.as_str())),
+        &[],
+    );
+    if bless {
+        std::fs::write(&pdf, &document).unwrap();
+    }
+    assert!(std::fs::read(&pdf).unwrap() == document, "the PDF changed");
+    let fields = [
+        ("Order", "string", false),
+        ("Item", "string", false),
+        ("Amount", "decimal", false),
+    ];
+    let case = |rule: &str| {
+        let mut case = drawn::Tables::new(b"", &[])
+            .typed(&fields)
+            .setting("units", json!("points"))
+            .setting("field_bboxes", json!(true))
+            .setting("continuation", json!(rule))
+            .setting("stop_at", json!({"Order": "Total"}))
+            .setting("leave_out", json!({"Order": {"starts_with": "Carried"}}))
+            .setting("repeated_columns", json!(["Order"]))
+            .setting("wrapped_columns", json!(["Item"]))
+            .setting("number_format", json!({"thousands": ","}));
+        case.binding.path = vec![pdf.clone()].try_into().unwrap();
+        case.policy.allowed_read_roots = vec![fixture("")];
+        case
+    };
+    let by_names = failure(&case("repeated_header").run());
+    let case = case("same_columns");
+    let report = case.run();
+    let manifest = &report.manifest["sources"]["rows"];
+    let actual = json!({
+        "canonical_json": case.recipe().canonical_json().unwrap(),
+        "settings": case.binding.settings,
+        "rows": report.tables["out"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "primary": placed(&report.evidence, "source"),
+        "source": {
+            "formats": manifest["formats"],
+            "tables": manifest["tables"],
+            "left_out": manifest["left_out"],
+        },
+        "contents": case.inspect(&["page", "table", "row"]),
+        "repeated_header": by_names,
+    });
+    // These do not come from the file with the results.
+    let texts = |row: &Json| ["f0", "f1", "f2"].map(|name| row[name]["value"].clone());
+    let rows: Vec<_> = actual["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(texts)
+        .collect();
+    let wanted = [
+        ["A1", "Hex bolt M8", "4.00"],
+        ["A1", "Threaded rod zinc plated", "1250.50"],
+        ["A1", "Washer", "3.00"],
+        ["B2", "Wall anchor", "10.00"],
+        ["B2", "Drill", "20.00"],
+    ];
+    assert_eq!(json!(rows), json!(wanted));
+    let counts = &actual["source"]["tables"];
+    let counts = ["continued_parts", "repeated_headers", "joined_rows"].map(|name| &counts[name]);
+    assert_eq!(counts, [2, 1, 1]);
     if bless {
         let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
         std::fs::write(&golden, written).unwrap();

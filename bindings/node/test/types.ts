@@ -69,6 +69,9 @@ async function files(recipe: Recipe) {
   const drawn: bigint | undefined = (await inspect(table)).tables[0]?.drawn?.[0]?.page;
   void drawn;
   pdf('a.pdf', {mode: 'table', ocr: 'never', verticalStrategy: 'explicit', explicitVerticalLines: [50, '99.5'], horizontalStrategy: 'text', wrappedColumns: ['Item']});
+  pdf('a.pdf', {mode: 'table', ocr: 'never', continuation: 'same_columns', stopAt: {Item: {starts_with: 'Total'}}});
+  // @ts-expect-error tables are not joined by such a rule
+  pdf('a.pdf', {mode: 'table', ocr: 'never', continuation: 'always'});
   // @ts-expect-error there is no such strategy
   pdf('a.pdf', {mode: 'table', ocr: 'never', verticalStrategy: 'words'});
   // @ts-expect-error only tables have a row of names

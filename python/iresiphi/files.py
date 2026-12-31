@@ -60,6 +60,7 @@ type Json = Path | bytes | bytearray | memoryview | Parsed
 type DateFormat = str | Mapping[str, str]
 type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
 type Length = int | str | Decimal
+type Continuation = Literal["none", "repeated_header", "same_columns"]
 type TableStrategy = Literal["lines", "lines_strict", "text", "explicit"]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
@@ -269,6 +270,7 @@ def pdf(path: Files, *, mode: Literal["table"], ocr: Literal["never"],
         horizontal_strategy: TableStrategy | None = None,
         explicit_vertical_lines: Sequence[Length] | None = None,
         explicit_horizontal_lines: Sequence[Length] | None = None,
+        continuation: Continuation | None = None, stop_at: LeaveOut | None = None,
         snap_tolerance: Length | None = None, join_tolerance: Length | None = None,
         intersection_tolerance: Length | None = None, edge_min_length: Length | None = None,
         date_format: DateFormat | None = None, timestamp_format: DateFormat | None = None,
@@ -286,6 +288,7 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
         vertical_strategy: str | None = None, horizontal_strategy: str | None = None,
         explicit_vertical_lines: Sequence[Length] | None = None,
         explicit_horizontal_lines: Sequence[Length] | None = None,
+        continuation: str | None = None, stop_at: LeaveOut | None = None,
         snap_tolerance: Length | None = None, join_tolerance: Length | None = None,
         intersection_tolerance: Length | None = None, edge_min_length: Length | None = None,
         date_format: DateFormat | None = None, timestamp_format: DateFormat | None = None,
@@ -312,6 +315,11 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
     empty cell in these has the last value above it. Text in ``wrapped_columns`` can go on over
     several lines of a row.
 
+    A table on each page is one of its own. ``continuation="repeated_header"`` joins the first one
+    of a page to the last one of the page before when both have the same names, and
+    ``"same_columns"`` when its columns are at the same places, also without names. ``stop_at``
+    names the row where a table ends, in the same way as ``leave_out``.
+
     ``pages`` holds numbers and ranges such as ``"2-5"`` or ``"3-"``. A tolerance, or an edge in
     ``crop=[left, top, right, bottom]``, is an ``int``, a ``Decimal`` or its text, and never a
     ``float``. See docs/pdf.md."""
@@ -332,6 +340,7 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
                  horizontal_strategy=horizontal_strategy,
                  explicit_vertical_lines=edges(explicit_vertical_lines),
                  explicit_horizontal_lines=edges(explicit_horizontal_lines),
+                 continuation=continuation, stop_at=_leave_out(stop_at),
                  snap_tolerance=exact(snap_tolerance),
                  join_tolerance=exact(join_tolerance),
                  intersection_tolerance=exact(intersection_tolerance),

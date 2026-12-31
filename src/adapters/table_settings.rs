@@ -5,7 +5,7 @@ use super::{
     csv_settings::HEADER_ROW,
     err,
     formats::{DATE_FORMAT, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
-    leave_out::{LEAVE_OUT, LeaveOut},
+    leave_out::{LEAVE_OUT, LeaveOut, STOP_AT},
 };
 use crate::columns::PageUnits;
 use crate::model::*;
@@ -30,6 +30,7 @@ const REPEATED: &str = "repeated_columns";
 const WRAPPED: &str = "wrapped_columns";
 const UPRIGHT_GUIDES: &str = "explicit_vertical_lines";
 const LEVEL_GUIDES: &str = "explicit_horizontal_lines";
+const CONTINUATION: &str = "continuation";
 
 /// The settings that only tables have.
 pub(super) const TABLE_SETTINGS: &[&str] = &[
@@ -51,6 +52,8 @@ pub(super) const TABLE_SETTINGS: &[&str] = &[
     WRAPPED,
     UPRIGHT_GUIDES,
     LEVEL_GUIDES,
+    CONTINUATION,
+    STOP_AT,
     LEAVE_OUT,
     DATE_FORMAT,
     TIMESTAMP_FORMAT,
@@ -78,6 +81,18 @@ names! {
         Text = "text",
         /// The places that the binding gives.
         Explicit = "explicit",
+    }
+}
+
+names! {
+    /// When the first table of a page goes on with the last one of the page before it.
+    pub(super) enum Continuation {
+        /// Never: each page has tables of its own.
+        None = "none",
+        /// When it has the same column names.
+        RepeatedHeader = "repeated_header",
+        /// When its columns are at the same places, with their names or without them.
+        SameColumns = "same_columns",
     }
 }
 
@@ -163,6 +178,9 @@ pub(super) struct TableSettings {
     pub(super) upright_guides: Vec<Length>,
     pub(super) level_guides: Vec<Length>,
     pub(super) leave_out: LeaveOut,
+    pub(super) continuation: Continuation,
+    /// The rows where a table ends, and is not read further.
+    pub(super) stop_at: LeaveOut,
     described: Vec<(&'static str, Json)>,
 }
 
@@ -346,6 +364,14 @@ impl TableSettings {
             None => Ok(Vec::new()),
         };
         let (vertical, horizontal) = (strategy(VERTICAL)?, strategy(HORIZONTAL)?);
+        let continuation = match get(CONTINUATION) {
+            None => Continuation::None,
+            Some(value) => (value.as_str().and_then(Continuation::named)).ok_or_else(|| {
+                let known = Continuation::ALL.iter().map(|each| each.as_str());
+                let known = known.collect::<Vec<_>>().join(", ");
+                invalid(format!("{CONTINUATION} must be one of {known}"))
+            })?,
+        };
         let refuse = |keys: &[&str], why: &str| match keys.iter().find(|key| get(key).is_some()) {
             Some(key) => Err(invalid(format!("{key} {why}"))),
             None => Ok(()),
@@ -359,11 +385,18 @@ impl TableSettings {
                 &[HEADER_ROW],
                 "is not for rows without lines, where the table starts at the line with the column names",
             )?;
-        } else {
+        } else if continuation == Continuation::None {
             refuse(
                 &[WRAPPED],
-                &format!("is only for {HORIZONTAL} text, as the text between two lines is one row"),
+                &format!(
+                    "is only for {HORIZONTAL} text or with {CONTINUATION}, as the text between two lines is one row"
+                ),
             )?;
+        }
+        if matches!(naming, Naming::Columns(_)) && continuation == Continuation::RepeatedHeader {
+            return Err(invalid(format!(
+                "{COLUMNS} says that the table has no names of its own, so {CONTINUATION} cannot be repeated_header"
+            )));
         }
         if let Naming::Columns(names) = &naming
             && vertical == TableStrategy::Text
@@ -391,6 +424,8 @@ impl TableSettings {
             upright_guides: guides(UPRIGHT_GUIDES, vertical, VERTICAL)?,
             level_guides: guides(LEVEL_GUIDES, horizontal, HORIZONTAL)?,
             leave_out: LeaveOut::from_binding(binding)?,
+            continuation,
+            stop_at: LeaveOut::stops(binding)?,
             described: Vec::new(),
         };
         if let Naming::Columns(names) = &settings.naming {
@@ -407,7 +442,8 @@ impl TableSettings {
     /// The columns that the binding itself names, beside those that the recipe reads.
     pub(super) fn named_columns(&self) -> impl Iterator<Item = &str> {
         let lists = self.repeated.iter().chain(self.wrapped.iter().flatten());
-        lists.map(String::as_str).chain(self.leave_out.columns())
+        let lists = lists.map(String::as_str).chain(self.leave_out.columns());
+        lists.chain(self.stop_at.columns())
     }
 
     /// Every setting that has a value, also where the binding leaves it out.

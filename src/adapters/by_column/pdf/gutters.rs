@@ -43,6 +43,83 @@ pub(super) fn is_row(edges: &[i64], words: &[Box4]) -> bool {
     filled.len() >= most_of(edges.len() - 1)
 }
 
+/// Where the columns of a table are: the places between them, and from where to where each has
+/// text. Neither is all there is, as another page can have longer texts.
+#[derive(Clone, Default)]
+pub(super) struct Extent {
+    pub(super) edges: Vec<i64>,
+    spans: Vec<Option<(i64, i64)>>,
+    /// The columns that are often empty, as their value stands in a row above.
+    repeats: BTreeSet<usize>,
+}
+
+impl Extent {
+    pub(super) fn new<'l>(
+        edges: &[i64],
+        lines: impl Iterator<Item = &'l Line>,
+        repeats: BTreeSet<usize>,
+    ) -> Self {
+        let mut spans = vec![None::<(i64, i64)>; edges.len() - 1];
+        for (_, word) in lines.flat_map(|line| &line.words) {
+            let after = edges.partition_point(|edge| *edge <= center(word));
+            let span = &mut spans[after.clamp(1, edges.len() - 1) - 1];
+            let (from, to) = span.unwrap_or((word[0], word[2]));
+            *span = Some((from.min(word[0]), to.max(word[2])));
+        }
+        Self {
+            edges: edges.to_vec(),
+            spans,
+            repeats,
+        }
+    }
+
+    /// The only column that has text above or below this one, or an error when several have.
+    pub(super) fn column(&self, text: &Box4) -> std::result::Result<Option<usize>, ()> {
+        let spans = self.spans.iter().enumerate();
+        let mut own =
+            spans.filter(|(_, span)| span.is_some_and(|(from, to)| text[0] < to && text[2] > from));
+        let first = own.next().map(|(at, _)| at);
+        match own.next() {
+            Some(_) => Err(()),
+            None => Ok(first),
+        }
+    }
+
+    /// Whether a line with these texts is like a row of the table.
+    pub(super) fn has_row(&self, texts: &[Box4]) -> bool {
+        if is_row(&self.edges, texts) {
+            return true;
+        }
+        let columns: std::result::Result<Vec<_>, ()> =
+            texts.iter().map(|text| self.column(text)).collect();
+        let Ok(columns) = columns else {
+            return false;
+        };
+        let filled: BTreeSet<usize> = columns.into_iter().flatten().collect();
+        let known = filled.union(&self.repeats).count();
+        filled.len() > 1 && known >= most_of(self.edges.len() - 1)
+    }
+
+    /// Whether a line with these texts can be a row that lacks some, or the rest of one in a
+    /// column that `goes_on`: each text starts or ends just where others of its column do.
+    pub(super) fn may_have(&self, texts: &[Box4], goes_on: &BTreeSet<usize>) -> bool {
+        let mut filled = BTreeSet::new();
+        for text in texts {
+            let Ok(Some(column)) = self.column(text) else {
+                return false;
+            };
+            let (from, to) = self.spans[column].expect("it has text there");
+            let near = (text[3] - text[1]) / 4;
+            if (text[0] - from).abs() > near && (text[2] - to).abs() > near {
+                return false;
+            }
+            filled.insert(column);
+        }
+        // Any other text of a page can start where the first column does.
+        filled.len() > 1 || filled.iter().any(|at| *at > 0 && goes_on.contains(at))
+    }
+}
+
 /// The outer edges of the columns below `headings`, and the places between them.
 pub(super) fn edges(
     headings: &[Heading],
@@ -125,13 +202,25 @@ pub(super) fn edges(
             ));
         }
         let (mut from, mut to) = best[0];
-        for (_, word) in others.iter().flat_map(|line| &line.words) {
-            let is_left = word[0] <= from && word[2] > from && word[2] < to;
-            let is_right = word[2] >= to && word[0] < to && word[0] > from;
-            if is_left && (to - word[2]) * NARROWEST >= height {
-                from = word[2];
-            } else if is_right && (word[0] - from) * NARROWEST >= height {
-                to = word[0];
+        // A text that starts in one column and ends before the other is of the first with all of
+        // its words, also those far from where the others end.
+        let sparse = others.iter().flat_map(|line| {
+            let texts = line.texts().into_iter();
+            texts.map(|text| line.bounds(&text))
+        });
+        let mut sparse: Vec<_> = sparse.collect();
+        sparse.sort_unstable();
+        for (start, end) in &sparse {
+            let is_left = *start <= from && *end > from && *end < to;
+            if is_left && (to - end) * NARROWEST >= height {
+                from = *end;
+            }
+        }
+        sparse.sort_unstable_by_key(|(_, end)| std::cmp::Reverse(*end));
+        for (start, end) in &sparse {
+            let is_right = *end >= to && *start < to && *start > from;
+            if is_right && (start - from) * NARROWEST >= height {
+                to = *start;
             }
         }
         let cut = from + (to - from) / 2;

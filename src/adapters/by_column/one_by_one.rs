@@ -7,7 +7,7 @@ use super::pieces::{Failure, Place, Progress};
 #[cfg(feature = "pdf")]
 use super::pieces::{Scanned, Stop};
 use super::takes::Take;
-use crate::columns::{FilePlaces, Nest, Numbered, Part, Region, part_of};
+use crate::columns::{FilePlaces, Nest, Numbered, OtherPlace, Part, Region, part_of};
 use crate::model::*;
 
 /// About how many records come in one part.
@@ -49,6 +49,7 @@ pub(super) struct OneByOne<'a, 'p> {
     pages: Nest,
     /// Where they are on their pages, or each of their fields, when that is kept.
     regions: Vec<Region>,
+    others: Vec<OtherPlace>,
     /// Those that can be used.
     usable: usize,
     failures: ValueFailures<usize>,
@@ -69,6 +70,7 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             around: Vec::new(),
             pages: Nest::default(),
             regions: Vec::new(),
+            others: Vec::new(),
             usable: 0,
             failures: ValueFailures::default(),
         }
@@ -111,6 +113,16 @@ impl<'a, 'p> OneByOne<'a, 'p> {
     #[cfg(feature = "pdf")]
     pub(super) fn region(&mut self, region: Region) {
         self.regions.push(region);
+    }
+
+    /// Keep one more place of a field of the next record, whose value goes on there.
+    #[cfg(feature = "pdf")]
+    pub(super) fn other_region(&mut self, field: usize, region: Region) {
+        self.others.push(OtherPlace {
+            row: (self.rows - self.cut) as u32,
+            field: field as u32,
+            region,
+        });
     }
 
     /// Note a row that the binding says is no record.
@@ -193,6 +205,7 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             nest: std::mem::take(&mut self.pages),
             numbered: std::mem::take(&mut self.numbered),
             regions: std::mem::take(&mut self.regions),
+            others: std::mem::take(&mut self.others),
             left_out: std::mem::take(&mut self.left_out),
             ..FilePlaces::default()
         };

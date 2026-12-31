@@ -1,16 +1,18 @@
 //! Go through a PDF for `inspect`, which has no recipe yet: what each page is, and the records
 //! or tables that a binding makes of it. Everything is read and checked as a run does it, but in order.
-use super::super::super::leave_out::LeaveOut;
+use super::super::super::leave_out::{LeaveOut, NotRecords};
 use super::super::super::pdf_settings::{PdfColumn, PdfMode, PdfSettings};
-use super::super::super::table_settings::Naming;
+use super::super::super::table_settings::{Continuation, Naming};
 use super::document::{Document, Seen};
+use super::going_on::{Again, Before};
 use super::records::{number, records_of, region, value};
-use super::tables::{Kind, Table, in_table, of_page};
+use super::tables::{Kind, Part, Table, in_table};
 use crate::adapters::{DrawnTable, Note, PageContent, PageGroup, check_cancel};
 use crate::columns::PageUnits;
 use crate::model::{Error, Limits, Result};
 use bytes::Bytes;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
@@ -21,6 +23,8 @@ pub(in super::super::super) struct Look<'a> {
     settings: &'a PdfSettings,
     file: usize,
     longest: usize,
+    /// The table that this page can go on with.
+    before: &'a RefCell<Option<Before>>,
 }
 
 /// Go through the pages of `bytes`, which is the file at a position in the source.
@@ -35,6 +39,7 @@ pub(in super::super::super) fn look(
     let document = Document::open(bytes, limits, cancel)?;
     let mut kept = document.kept();
     let takes_rules = settings.mode == PdfMode::Table;
+    let before = RefCell::new(None);
     for page in 0..document.pages() {
         check_cancel(cancel)?;
         each(Look {
@@ -43,6 +48,7 @@ pub(in super::super::super) fn look(
             settings,
             file,
             longest: limits.field_bytes,
+            before: &before,
         })?;
     }
     Ok(())
@@ -93,7 +99,8 @@ impl Look<'_> {
 
 /// What a row of a table has in each of its columns.
 pub(in super::super::super) enum RowSeen<'a> {
-    Record(Vec<Option<&'a str>>),
+    /// With its number, which counts on from the pages that the table goes on from.
+    Record(usize, Vec<Option<&'a str>>),
     LeftOut,
 }
 
@@ -101,6 +108,10 @@ pub(in super::super::super) enum RowSeen<'a> {
 pub(in super::super::super) struct TableSeen<'a> {
     look: &'a Look<'a>,
     table: Table,
+    /// The position of the page where it starts, and its number there.
+    origin: (usize, u32),
+    /// How many rows it had before this page, if it goes on from one.
+    before: Option<usize>,
 }
 
 impl Look<'_> {
@@ -125,12 +136,33 @@ impl Look<'_> {
             Naming::Header { .. } => settings.named_columns().collect(),
             Naming::Columns(_) => BTreeSet::new(),
         };
-        let found = of_page(&self.seen, settings, &wanted, units, limits, cancel);
-        let tables = found.map_err(on_page)?.tables;
+        let again = Again {
+            seen: &self.seen,
+            settings,
+            wanted: &wanted,
+            units,
+            limits,
+            cancel,
+        };
+        let mut before = self.before.take();
+        let found = again.find(Part::default());
+        let found = found.and_then(|found| match &before {
+            Some(before) => again.after(found, before),
+            None => Ok(found),
+        });
+        let found = found.map_err(on_page)?;
         let is_read =
             |table: &Table| (settings.index).is_none_or(|index| table.number as usize == index);
-        for mut table in tables.into_iter().filter(is_read) {
+        let tables: Vec<_> = found.tables.into_iter().filter(is_read).collect();
+        let tops: Vec<_> = (tables.iter())
+            .map(|table| (table.grid.ys[0], table.grid.columns()))
+            .collect();
+        for mut table in tables {
             let number = table.number;
+            let joined = match &before {
+                Some(before) => again.join(&mut table, before).map_err(on_page)?,
+                None => None,
+            };
             let is_repeated = |name: &Option<String>| {
                 name.as_ref()
                     .is_some_and(|name| settings.repeated.contains(name))
@@ -140,9 +172,37 @@ impl Look<'_> {
             let left_out = rules(&table, &settings.leave_out, &none);
             let left_out = left_out.locate(|name| table.named(name).next());
             let left_out = left_out.map_err(on_page)?;
-            table.fill(&repeats, &left_out);
-            each(TableSeen { look: self, table })
-                .map_err(|error| on_page(in_table(error, number, None)))?;
+            let on_table = |error| on_page(in_table(error, number, None));
+            let mut own = match joined {
+                Some(_) => before.take().expect("it was joined to that"),
+                None => Before::new(&table, (self.page, number)),
+            };
+            let next = tops.iter();
+            let next =
+                next.filter(|(top, width)| *width == repeats.len() && *top > table.grid.ys[0]);
+            let next = next.map(|(top, _)| *top).min().unwrap_or(i64::MAX);
+            table.stop(&settings.stop_at, &found.texts, next, &self.seen.words);
+            table.fill(&repeats, &left_out, std::mem::take(&mut own.carried));
+            let mut rows = (table.start..table.end).rev();
+            let read: Vec<_> = (0..repeats.len()).collect();
+            let last = rows.find(|row| {
+                let kind = table.kind(*row, &left_out, &repeats, &read);
+                matches!(kind, Kind::Record)
+            });
+            own.carried = match last {
+                Some(row) => table.values(row, &repeats, self.page, &self.seen.frame, units),
+                None => table.carried(),
+            };
+            let table = TableSeen {
+                look: self,
+                origin: own.origin,
+                before: joined.is_some().then_some(own.rows),
+                table,
+            };
+            own.rows = table.count(&left_out);
+            let is_open = !table.table.is_stopped && settings.continuation != Continuation::None;
+            self.before.replace(is_open.then_some(own));
+            each(table).map_err(on_table)?;
         }
         Ok(())
     }
@@ -160,6 +220,33 @@ fn rules<'a>(table: &Table, own: &'a LeaveOut, none: &'a LeaveOut) -> &'a LeaveO
 impl TableSeen<'_> {
     pub(in super::super::super) fn number(&self) -> u32 {
         self.table.number
+    }
+
+    /// The page and table of its records as they say it, which are those where it starts.
+    pub(in super::super::super) fn origin(&self) -> (usize, usize) {
+        (self.origin.0 + 1, self.origin.1 as usize)
+    }
+
+    /// For each row at its top that is no record, whether it is the rest of one on a page before.
+    fn top(&self, left_out: &NotRecords<'_>) -> impl Iterator<Item = bool> {
+        let table = &self.table;
+        let settings = self.look.settings.tables.as_ref();
+        let wrapped = settings.and_then(|settings| table.wrapped(settings));
+        let rows = (table.start..table.end).take_while(|_| self.before.is_some());
+        let is_none = |row| table.is_said(row, left_out) || table.filled(row).is_empty();
+        rows.map_while(move |row| match is_none(row) {
+            true => Some(false),
+            false => table.is_rest(row, wrapped.as_ref()).then_some(true),
+        })
+    }
+
+    /// How many rows the table has up to the end of this page.
+    fn count(&self, left_out: &NotRecords<'_>) -> usize {
+        let rests = self.top(left_out).filter(|is_rest| *is_rest).count();
+        match self.before {
+            Some(before) => before + self.table.end - self.table.start - rests,
+            None => self.table.end,
+        }
     }
 
     /// The names of its columns, also those that have none.
@@ -247,14 +334,22 @@ impl TableSeen<'_> {
             ));
         }
         let read: Vec<usize> = (0..columns).collect();
-        for row in table.start..table.grid.rows() {
+        // The rest of a row of the page before is no record.
+        let rests: Vec<bool> = self.top(&left_out).collect();
+        let last = self.count(&left_out);
+        for row in table.start..table.end {
+            if rests.get(row - table.start) == Some(&true) {
+                continue;
+            }
             match table.kind(row, &left_out, &repeats, &read) {
                 Kind::Nothing => {}
                 Kind::LeftOut => each(row + 1, RowSeen::LeftOut)?,
                 Kind::Record => {
                     let texts = read.iter().map(|column| table.text(row, *column, &repeats));
                     let texts = texts.map(|text| text.filter(|text| !text.is_empty()));
-                    each(row + 1, RowSeen::Record(texts.collect()))?;
+                    // All rows after this one count too.
+                    let number = last + row + 1 - table.end;
+                    each(row + 1, RowSeen::Record(number, texts.collect()))?;
                 }
                 Kind::Wrong(fault) => {
                     if notes.iter().all(|(note, _)| note.code != fault.code()) {

@@ -146,7 +146,7 @@ pub struct UnreadColumns {
 }
 
 /// How many tables of PDF files were read.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct TablesRead {
     pub read: usize,
     /// Those that do not have the columns that are read, and are not as wide as those that do.
@@ -155,16 +155,43 @@ pub struct TablesRead {
     /// given for other tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines_below: Option<usize>,
+    /// How many parts on later pages were joined to the tables that they go on with. This and
+    /// the three after it are only given where the binding joins tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_parts: Option<usize>,
+    /// How many of those parts had the column names again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeated_headers: Option<usize>,
+    /// How many rows had the rest of their text on the next page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_rows: Option<usize>,
+    /// The lines of text above parts without column names, which are not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines_above: Option<usize>,
+    /// How many tables ended where the binding says, and how many rows from there on were not
+    /// read. Only given where the binding says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_rows: Option<usize>,
 }
 
 impl TablesRead {
     pub(crate) fn and(self, other: Self) -> Self {
+        let sum = |own: Option<usize>, other: Option<usize>| match (own, other) {
+            (None, None) => None,
+            _ => Some(own.unwrap_or(0) + other.unwrap_or(0)),
+        };
         Self {
             read: self.read + other.read,
             passed_over: self.passed_over + other.passed_over,
-            lines_below: self
-                .lines_below
-                .map(|own| own + other.lines_below.unwrap_or(0)),
+            lines_below: sum(self.lines_below, other.lines_below),
+            continued_parts: sum(self.continued_parts, other.continued_parts),
+            repeated_headers: sum(self.repeated_headers, other.repeated_headers),
+            joined_rows: sum(self.joined_rows, other.joined_rows),
+            lines_above: sum(self.lines_above, other.lines_above),
+            stopped: sum(self.stopped, other.stopped),
+            stopped_rows: sum(self.stopped_rows, other.stopped_rows),
         }
     }
 }

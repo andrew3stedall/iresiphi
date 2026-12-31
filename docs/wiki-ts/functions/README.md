@@ -322,6 +322,7 @@ type PdfText = {
   fieldBboxes?: boolean;
   units?: 'points' | 'normalized';
 };
+type Continuation = 'none' | 'repeated_header' | 'same_columns';
 type TableStrategy = 'lines' | 'lines_strict' | 'text' | 'explicit';
 type PdfTableOptions = PdfText & {
   mode: 'table';
@@ -331,6 +332,8 @@ type PdfTableOptions = PdfText & {
   repeatedColumns?: readonly string[];
   wrappedColumns?: readonly string[];
   leaveOut?: LeaveOut;
+  continuation?: Continuation;
+  stopAt?: LeaveOut;
   pages?: readonly (number | string)[];
   tableIndex?: number;
   crop?: Box;
@@ -373,6 +376,9 @@ const lines = rsp.pdf('orders.pdf', {
 });
 const withoutLines = rsp.pdf('invoice.pdf', {
   mode: 'table', ocr: 'never', verticalStrategy: 'text', horizontalStrategy: 'text', wrappedColumns: ['Description'],
+});
+const overPages = rsp.pdf('orders.pdf', {
+  mode: 'table', ocr: 'never', continuation: 'same_columns', stopAt: {Order: 'Total'},
 });
 ```
 

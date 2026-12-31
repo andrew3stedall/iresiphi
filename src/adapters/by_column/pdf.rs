@@ -6,7 +6,9 @@
 //! that the binding names, `grid.rs` makes cells of the lines, `tables.rs` puts the words in them
 //! and names the columns, and `table_records.rs` makes the records that a source reads. For tables
 //! without lines, `aligned.rs` makes the cells: `headings.rs` finds the names of the columns,
-//! `gutters.rs` the space between them, and `text_rows.rs` the lines of each row.
+//! `gutters.rs` the space between them, and `text_rows.rs` the lines of each row. A table that
+//! goes on over several pages is put together by `going_on.rs`, for which `in_order.rs` takes the
+//! pages one after another.
 //!
 //! `containers.rs` checks a file before it is opened, and `contents.rs` that it has all its pages.
 //! `effort.rs` says how much of a damaged file is read for that. `weigh.rs` checks a page before it
@@ -27,10 +29,12 @@ mod effort;
 mod fonts;
 mod frame;
 mod glyphs;
+mod going_on;
 mod grid;
 mod gutters;
 mod headings;
 mod images;
+mod in_order;
 mod look;
 mod reach;
 mod records;
@@ -63,6 +67,7 @@ use crate::fingerprints::Fingerprint;
 use crate::model::*;
 use crate::parallel::{Crew, Gather};
 use document::Document;
+use in_order::{InOrder, Sheet};
 use records::{Records, Wanted};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -152,7 +157,7 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
     let mut sources = Vec::with_capacity(asking.len());
     for one in asking {
         match one.wanted() {
-            Ok(wanted) => sources.push((one, wanted)),
+            Ok(wanted) => sources.push((one, Arc::new(wanted))),
             Err(error) => one.refuse(crew, found.read(), Failure::of(boxed(error))),
         }
     }
@@ -188,7 +193,12 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
     if sources.is_empty() {
         return;
     }
+    let orders = sources.iter().map(|(one, wanted)| {
+        let records = || Records::new(wanted, one.records(0));
+        wanted.joins().then(|| InOrder::new(wanted, records()))
+    });
     let file = File {
+        orders: orders.collect(),
         document,
         sources,
         found,
@@ -213,6 +223,15 @@ impl Asking<'_, '_> {
 }
 
 impl<'a> Asking<'a, '_> {
+    /// No records yet, of which the first will be in piece `nth` of the file.
+    fn records(&self, nth: usize) -> OneByOne<'a, 'a> {
+        let reading: &'a Reading<'a, '_> = self.reading;
+        let group = reading.group;
+        let fields = group.sources[0].0.projection.fields.iter();
+        let takes = fields.map(|(name, field)| Take::new(name, field, &group.formats[0]));
+        OneByOne::new(takes.collect(), (self.file, nth), &reading.progress)
+    }
+
     /// Say that nothing can be read of the file.
     fn refuse(&self, crew: &Crew<'a>, read: ReadOf, failure: Failure) {
         self.reading.progress.wrong((self.file, 0));
@@ -250,7 +269,9 @@ impl Found {
 /// An open file, and the sources that read it.
 struct File<'a, 'r> {
     document: Document,
-    sources: Vec<(Asking<'a, 'r>, Wanted)>,
+    sources: Vec<(Asking<'a, 'r>, Arc<Wanted>)>,
+    /// The same for those that need the pages one after another.
+    orders: Vec<Option<InOrder<'a>>>,
     found: Found,
 }
 
@@ -280,28 +301,31 @@ impl<'a, 'r: 'a> File<'a, 'r> {
 
     /// Read some pages, which are piece `nth` of the file.
     fn pages(&self, nth: usize, pages: Range<usize>) -> OfPages {
-        let sources = self.sources.iter().map(|(one, wanted)| {
-            let group = one.reading.group;
-            let fields = group.sources[0].0.projection.fields.iter();
-            let takes = fields.map(|(name, field)| Take::new(name, field, &group.formats[0]));
-            let place = (one.file, nth);
-            let records = OneByOne::new(takes.collect(), place, &one.reading.progress);
-            Records::new(wanted, records)
+        let turns = self.orders.iter().flatten().map(|order| order.turn(nth));
+        let mut turns: Vec<_> = turns.collect();
+        let sources = self.sources.iter().zip(&self.orders);
+        let sources = sources.map(|((one, wanted), order)| {
+            let is_free = order.is_none();
+            is_free.then(|| Records::new(wanted, one.records(nth)))
         });
         let mut sources: Vec<_> = sources.collect();
         let reader = self.sources[0].0.reading.reader;
         let (limits, cancel) = (&reader.policy.limits, reader.cancel);
         let mut kept = self.document.kept();
         for page in pages {
-            let mut open: Vec<_> = sources.iter_mut().filter_map(Records::open).collect();
-            if open.is_empty() {
+            let own = sources.iter_mut().flatten();
+            let mut open: Vec<_> = own.filter_map(Records::open).collect();
+            let mut waiting: Vec<_> = turns.iter_mut().filter(|turn| turn.is_open()).collect();
+            if open.is_empty() && waiting.is_empty() {
                 break;
             }
             open.retain(|source| source.reads(page));
-            if open.is_empty() {
+            waiting.retain(|turn| turn.wanted().settings.reads_page(page));
+            if open.is_empty() && waiting.is_empty() {
                 continue;
             }
-            let takes_rules = open.iter().any(|source| source.reads_tables());
+            let takes_rules =
+                !waiting.is_empty() || open.iter().any(|source| source.reads_tables());
             let seen = caught(|| {
                 check_cancel(cancel)?;
                 self.document
@@ -309,18 +333,31 @@ impl<'a, 'r: 'a> File<'a, 'r> {
             });
             match seen {
                 Ok(seen) => {
+                    let seen = Arc::new(seen);
                     for source in open {
                         source.page(page, &seen, limits, cancel);
+                    }
+                    for turn in waiting {
+                        let reads = turn.wanted().reads().expect("it reads tables");
+                        let found = reads.find(&seen, limits, cancel);
+                        turn.sheets.push((page, Ok(Sheet::new(&seen, found))));
                     }
                 }
                 Err((error, mut panic)) => {
                     for source in &mut open {
                         source.stop(error.clone(), panic.take());
                     }
+                    for turn in waiting {
+                        turn.sheets.push((page, Err((error.clone(), panic.take()))));
+                    }
                 }
             }
         }
-        sources.into_iter().map(Records::finish).collect()
+        for turn in turns {
+            turn.end(limits, cancel);
+        }
+        let sources = sources.into_iter();
+        sources.map(|source| source?.finish()).collect()
     }
 
     /// Give each source what it has of the file, from what was read of all its pages.
@@ -331,20 +368,33 @@ impl<'a, 'r: 'a> File<'a, 'r> {
                 pieces.push(piece);
             }
         }
-        for ((one, wanted), pieces) in self.sources.iter().zip(pieces) {
+        let sources = self.sources.iter().zip(&self.orders);
+        for (((one, wanted), order), pieces) in sources.zip(pieces) {
             let mut tally = Tally::default();
-            let is_whole = pieces.iter().all(Option::is_some);
-            let pieces = pieces.into_iter().map(|piece| {
-                let (part, scanned, found) = piece?;
-                tally.append(found);
-                Some((part, scanned))
-            });
-            let pieces = pieces.collect();
-            let done = pieces::in_order(pieces).map(|(parts, mut failure)| {
+            let mut is_whole = pieces.iter().all(Option::is_some);
+            let read = match order {
+                Some(order) => order.finish().map(|(parts, failure, found)| {
+                    (is_whole, tally) = (true, found);
+                    if failure.is_some() {
+                        one.reading.progress.wrong((one.file, usize::MAX));
+                    }
+                    (parts, failure)
+                }),
+                None => {
+                    let pieces = pieces.into_iter().map(|piece| {
+                        let (part, scanned, found) = piece?;
+                        tally.append(found);
+                        Some((part, scanned))
+                    });
+                    pieces::in_order(pieces.collect())
+                }
+            };
+            let done = read.map(|(parts, mut failure)| {
                 let mut read = self.found.read();
                 if wanted.settings.mode == PdfMode::Table {
                     read.unread_columns = vec![tally.unread()];
-                    read.tables = Some(tally.counts());
+                    let tables = wanted.settings.tables.as_ref();
+                    read.tables = tables.map(|tables| tally.describe(tables));
                     // Only when all pages were read is it known what the file does not have.
                     let stopped = failure
                         .as_ref()

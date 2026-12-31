@@ -447,18 +447,20 @@ impl Inspection<'_> {
                 let left_out = is_said.then(|| table.found.left_out.get_or_insert(0));
                 let mut left_out = left_out.copied();
                 let on_page = format!("{start}page:{number} table:{}", seen.number());
-                let numbers = [file, number, seen.number() as usize].map(|each| each.to_string());
+                // A table that goes on over several pages has the numbers of its first one.
+                let (page, own) = seen.origin();
+                let numbers = [file, page, own].map(|each| each.to_string());
                 let notes = seen.rows(|row, seen| {
-                    let texts = match seen {
-                        RowSeen::Record(texts) => texts,
+                    let (own, texts) = match seen {
+                        RowSeen::Record(own, texts) => (own, texts),
                         RowSeen::LeftOut => {
                             left_out = left_out.map(|count| count + 1);
                             return Ok(());
                         }
                     };
                     limit(table.found.rows < most, "source row count")?;
-                    let row = row.to_string();
-                    let places = numbers.iter().chain([&row]).map(|text| Some(text.as_str()));
+                    let own = own.to_string();
+                    let places = numbers.iter().chain([&own]).map(|text| Some(text.as_str()));
                     let cells = columns.iter().zip(places.chain(texts));
                     let cells = cells.filter_map(|(column, text)| {
                         let stored = Stored::Text;

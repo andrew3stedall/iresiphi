@@ -2,14 +2,17 @@
 //! their rows is. What a merged cell says stands in the first row and column that it covers, and
 //! in the others only where the binding asks for it, so that no amount counts twice.
 use super::super::super::table_settings::{Naming, TableSettings, TableStrategy, Tolerance};
-use super::super::super::{budgets::limit, leave_out::NotRecords};
-use super::aligned::{Finder, Shape, boxes};
+use super::super::super::{
+    budgets::limit,
+    leave_out::{LeaveOut, NotRecords},
+};
+use super::aligned::{Columns, Finder, Shape, boxes, says};
 use super::area::{Area, box_of, middle};
 use super::document::Seen;
 use super::frame::{Frame, from_ticks};
 use super::grid::{Exactness, Grid, Work, grids};
-use super::gutters::{OVERHANG, is_close};
-use super::headings::{Box4, Names, lines};
+use super::gutters::{Extent, OVERHANG, is_close};
+use super::headings::{Box4, Heading, Line, Names, lines};
 use super::invalid;
 use super::words::Word;
 use crate::columns::{PageUnits, Region};
@@ -40,19 +43,44 @@ pub(super) struct Table {
     /// The rows with text in one column only, which can go on with another row.
     alone: BTreeSet<usize>,
     /// Where the value of each column that repeats comes from, row by row.
-    above: Vec<Option<Vec<Option<usize>>>>,
+    above: Vec<Option<Vec<Option<Above>>>>,
+    /// What the columns that repeat had last on the page before, and where.
+    carried: Vec<Option<(String, Region)>>,
     /// Whether lines of text or given places divide its cells, so that a merged one looks empty.
     is_drawn: bool,
     /// How many lines of text below it are not read.
     pub(super) below: usize,
     /// Whether the names of its columns are only proposed.
     pub(super) is_proposed: bool,
-    /// The first row that is a record.
+    /// Where its names are, when only space divides its columns.
+    pub(super) headings: Vec<Heading>,
+    pub(super) extent: Extent,
+    /// Whether it was found without names, as going on with a table before.
+    pub(super) goes_on: bool,
+    /// Whether text that can go on is above the first row, and above another one.
+    pub(super) leads: bool,
+    pub(super) has_above: bool,
+    /// How many lines of text above it are not read, for one that goes on.
+    pub(super) lines_above: usize,
+    /// Whether the binding says that it ends in it or below it, and how many rows are not read
+    /// because of that.
+    pub(super) is_stopped: bool,
+    pub(super) stopped: usize,
+    /// The first row that is a record, and the place after the last one that is read.
     pub(super) start: usize,
+    pub(super) end: usize,
     /// The name of each column, if it has one.
     pub(super) names: Vec<Option<String>>,
     /// The columns with a heading that goes beyond the rows with the names.
     pub(super) uneven: Vec<usize>,
+}
+
+/// Where the value of a column that repeats comes from.
+#[derive(Clone, Copy)]
+enum Above {
+    Cell(usize),
+    /// From the page before.
+    Before,
 }
 
 /// What a row of a table is.
@@ -131,8 +159,19 @@ impl Fault {
 /// The tables of a page.
 pub(super) struct Found {
     pub(super) tables: Vec<Table>,
-    /// The lines of text of a page that has none, where tables start at their names.
+    /// The lines of text above the first one, where tables start at their names.
     pub(super) lines: Vec<Vec<Box4>>,
+    /// All lines of text, where the binding says that some end a table.
+    pub(super) texts: Vec<Line>,
+}
+
+/// What a page has before it is known whether its first table goes on with another.
+#[derive(Default)]
+pub(super) struct Part<'a> {
+    /// The table that its first lines can go on with.
+    pub(super) before: Option<&'a Columns<'a>>,
+    /// Whether its first table is known to go on with one.
+    pub(super) is_one: bool,
 }
 
 /// The tables of the page `seen` in the part that the binding reads. Where nothing is drawn, they
@@ -141,6 +180,7 @@ pub(super) fn of_page(
     seen: &Seen,
     settings: &TableSettings,
     wanted: &BTreeSet<&str>,
+    part: Part<'_>,
     units: PageUnits,
     limits: &Limits,
     cancel: &AtomicBool,
@@ -205,11 +245,15 @@ pub(super) fn of_page(
             level: guides(&settings.level_guides, true)?,
             exact,
             work: &mut work,
+            before: part.before,
+            known: part.before,
+            is_part: part.is_one || part.before.is_some(),
         };
         let shapes = finder.find()?;
-        if shapes.is_empty() {
-            rest = finder.lines.iter().map(boxes).collect();
-        }
+        let first = shapes.first().map(|shape| shape.grid.ys[0]);
+        let above = finder.lines.iter();
+        let above = above.filter(|line| first.is_none_or(|first| line.middle() < first));
+        rest = above.map(boxes).collect();
         shapes
     };
     let mut looks = Work {
@@ -230,9 +274,14 @@ pub(super) fn of_page(
         );
         tables.push(table.map_err(|error| in_table(error, number, None))?);
     }
+    let texts = match settings.stop_at.is_empty() {
+        true => Vec::new(),
+        false => lines(&seen.words, |bounds| area.has(bounds)),
+    };
     Ok(Found {
         tables,
         lines: rest,
+        texts,
     })
 }
 
@@ -336,7 +385,17 @@ impl Table {
             is_drawn: settings.vertical.is_drawn() && settings.horizontal.is_drawn(),
             below: shape.below,
             is_proposed: shape.is_proposed,
+            headings: shape.headings,
+            extent: shape.extent,
+            goes_on: shape.goes_on,
+            leads: shape.leads,
+            has_above: shape.has_above,
+            lines_above: shape.above,
+            is_stopped: shape.stopped > 0,
+            stopped: shape.stopped,
+            carried: Vec::new(),
             start: 0,
+            end: 0,
             names: Vec::new(),
             uneven: Vec::new(),
         };
@@ -348,7 +407,121 @@ impl Table {
                 (table.names, table.start) = (names, start.min(table.grid.rows()));
             }
         }
+        table.end = table.grid.rows();
         Ok(table)
+    }
+
+    /// Take the names from this many rows, of which the first is at `row`, counted from 1.
+    pub(super) fn name_from(&mut self, row: usize, rows: usize, longest: usize) -> Result<()> {
+        self.names.clear();
+        self.uneven.clear();
+        self.name(&Naming::Header { row, rows }, longest)
+    }
+
+    /// Take the names of the table that this one goes on with. All of its rows can be records.
+    pub(super) fn go_on(&mut self, names: &[Option<String>]) {
+        self.names = names.to_vec();
+        self.uneven.clear();
+        self.start = 0;
+    }
+
+    /// End the table at the first row that `rules` are about, or note that a line below it and
+    /// above `until` says the same.
+    pub(super) fn stop(&mut self, rules: &LeaveOut, texts: &[Line], until: i64, words: &[Word]) {
+        let place = |name: &str| self.named(name).next();
+        if self.is_stopped || rules.is_empty() || !rules.columns().all(|name| place(name).is_some())
+        {
+            return;
+        }
+        if let Ok(rules) = rules.locate(place) {
+            let mut rows = self.start..self.end;
+            let stop = rows.find(|row| rules.is_one(|column| Some(self.raw(*row, column))));
+            if let Some(stop) = stop {
+                self.stopped = self.end - stop;
+                self.end = stop;
+                self.is_stopped = true;
+                return;
+            }
+        }
+        let bottom = self.grid.ys[self.grid.rows()];
+        let mut below = texts.iter();
+        self.is_stopped = below.any(|line| {
+            (bottom..until).contains(&line.middle())
+                && says(rules, &self.names, &self.grid.xs, line, words)
+        });
+    }
+
+    /// The text of the cell that starts in this column, whatever its rows are.
+    pub(super) fn raw(&self, row: usize, column: usize) -> &str {
+        let cell = self.grid.cell(row, column);
+        let cell = cell.filter(|cell| self.grid.cells[*cell].columns.start == column);
+        cell.map_or("", |cell| self.texts[cell].as_str())
+    }
+
+    /// What the columns that repeat had before this table, for a part without records.
+    pub(super) fn carried(&self) -> Vec<Option<(String, Region)>> {
+        self.carried.clone()
+    }
+
+    /// The columns in which a row has text of its own.
+    pub(super) fn filled(&self, row: usize) -> BTreeSet<usize> {
+        let columns = 0..self.grid.columns();
+        let filled = columns.filter(|column| !self.raw(row, *column).is_empty());
+        filled.collect()
+    }
+
+    /// Whether a row at the top of a part only has text in the columns whose text goes on.
+    pub(super) fn is_rest(&self, row: usize, wrapped: Option<&BTreeSet<usize>>) -> bool {
+        let filled = self.filled(row);
+        !filled.is_empty() && wrapped.is_some_and(|wrapped| filled.is_subset(wrapped))
+    }
+
+    /// The columns whose text can go on over several lines, when `settings` say so.
+    pub(super) fn wrapped(&self, settings: &TableSettings) -> Option<BTreeSet<usize>> {
+        let names = settings.wrapped.as_ref()?.iter();
+        Some(names.filter_map(|name| self.named(name).next()).collect())
+    }
+
+    /// What the columns that repeat have in a row, and where.
+    pub(super) fn values(
+        &self,
+        row: usize,
+        repeats: &[bool],
+        page: usize,
+        frame: &Frame,
+        units: PageUnits,
+    ) -> Vec<Option<(String, Region)>> {
+        let values = repeats.iter().enumerate().map(|(column, is_repeated)| {
+            let text = self.text(row, column, repeats);
+            let text = text.filter(|text| *is_repeated && !text.is_empty())?;
+            let region = self.region(page, frame, row, Some(column), units);
+            Some((text.to_owned(), region))
+        });
+        values.collect()
+    }
+
+    /// What such a column has there, and where.
+    pub(super) fn piece(
+        &self,
+        (row, column): (usize, usize),
+        page: usize,
+        frame: &Frame,
+        units: PageUnits,
+    ) -> (&str, Region) {
+        let cell = &self
+            .grid
+            .cell(row, column)
+            .map(|cell| &self.grid.cells[cell]);
+        let edges = match cell {
+            Some(cell) => self.grid.bounds(&cell.rows, &cell.columns),
+            None => self.grid.bounds(&(row..row + 1), &(column..column + 1)),
+        };
+        (self.raw(row, column), region(page, frame, edges, units))
+    }
+
+    /// Whether a rule says of a row by its text, and not by a blank cell, that it is no record.
+    pub(super) fn is_said(&self, row: usize, left_out: &NotRecords<'_>) -> bool {
+        left_out.has_text(|column| Some(self.raw(row, column).to_owned()))
     }
 
     /// Find the names of the columns.
@@ -401,27 +574,38 @@ impl Table {
 
     /// Find the value of each column that `repeats` in the rows where it is empty: without lines,
     /// a merged cell looks like one with text and empty ones below it. The text of a row that is
-    /// `left_out` is no value of those below it.
-    pub(super) fn fill(&mut self, repeats: &[bool], left_out: &NotRecords<'_>) {
+    /// `left_out` is no value of those below it. A table that goes on starts with what the
+    /// columns had on the page before: with lines, only the cell at its top can be the rest of
+    /// a merged one.
+    pub(super) fn fill(
+        &mut self,
+        repeats: &[bool],
+        left_out: &NotRecords<'_>,
+        carried: Vec<Option<(String, Region)>>,
+    ) {
+        self.carried = carried;
         if self.is_drawn {
-            return;
+            return self.fill_top(repeats, left_out);
         }
         let rows = self.grid.rows();
         let mut above: Vec<_> = (repeats.iter())
             .map(|repeats| repeats.then(|| vec![None; self.start]))
             .collect();
-        let mut last = vec![None; repeats.len()];
+        let has_value = |column: usize| self.carried.get(column).is_some_and(Option::is_some);
+        let mut last: Vec<_> = (0..repeats.len())
+            .map(|column| has_value(column).then_some(Above::Before))
+            .collect();
         for row in self.start..rows {
             let mut now = last.clone();
             for column in (0..repeats.len()).filter(|column| repeats[*column]) {
                 let own = self.grid.cell(row, column);
                 if own.is_some_and(|cell| !self.texts[cell].is_empty()) {
-                    now[column] = own;
+                    now[column] = own.map(Above::Cell);
                 }
             }
             let text = |column: usize| {
-                let cell = now[column].or(self.grid.cell(row, column));
-                Some(cell.map_or("", |cell| self.texts[cell].as_str()))
+                let from = now[column].or(self.grid.cell(row, column).map(Above::Cell));
+                Some(from.map_or("", |from| self.text_from(from, column)))
             };
             let is_record = !left_out.is_one(text);
             for (own, now) in above.iter_mut().zip(&now) {
@@ -434,16 +618,52 @@ impl Table {
         self.above = above;
     }
 
-    /// The cell that a row has its value of a column from, when that is one above it.
-    fn above(&self, row: usize, column: usize) -> Option<usize> {
+    fn fill_top(&mut self, repeats: &[bool], left_out: &NotRecords<'_>) {
+        let own = |row: usize| {
+            let text = |column: usize| match self.raw(row, column) {
+                "" if repeats[column] && self.carried.get(column).is_some_and(Option::is_some) => {
+                    self.text_from(Above::Before, column)
+                }
+                text => text,
+            };
+            !self.filled(row).is_empty() && !left_out.is_one(|column| Some(text(column)))
+        };
+        let Some(first) = (self.start..self.end).find(|row| own(*row)) else {
+            return;
+        };
+        let above = (0..repeats.len()).map(|column| {
+            let has_value = self.carried.get(column).is_some_and(Option::is_some);
+            if !repeats[column] || !has_value || !self.raw(first, column).is_empty() {
+                return None;
+            }
+            let cell = self.grid.cell(first, column)?;
+            let cell = &self.grid.cells[cell];
+            // One over several columns is of the first of them.
+            let is_own = cell.columns.start == column;
+            let mut rows = vec![None; self.grid.rows()];
+            rows[cell.rows.clone()].fill(is_own.then_some(Above::Before));
+            Some(rows)
+        });
+        self.above = above.collect();
+    }
+
+    fn text_from(&self, from: Above, column: usize) -> &str {
+        match from {
+            Above::Cell(cell) => &self.texts[cell],
+            Above::Before => self.carried[column].as_ref().map_or("", |(text, _)| text),
+        }
+    }
+
+    /// Where a row has its value of a column from, when that is above it.
+    fn above(&self, row: usize, column: usize) -> Option<Above> {
         *self.above.get(column)?.as_ref()?.get(row)?
     }
 
     /// What a row has in a column: the text of the cell, which is empty where a merged one only
     /// covers it. None where there is no cell.
     pub(super) fn text(&self, row: usize, column: usize, repeats: &[bool]) -> Option<&str> {
-        if let Some(cell) = self.above(row, column) {
-            return Some(&self.texts[cell]);
+        if let Some(from) = self.above(row, column) {
+            return Some(self.text_from(from, column));
         }
         let number = self.grid.cell(row, column)?;
         let cell = &self.grid.cells[number];
@@ -529,6 +749,18 @@ impl Table {
         })
     }
 
+    /// The cell that has the value of a row in a column, or where it is on a page before.
+    fn cell_with(&self, row: usize, column: usize) -> std::result::Result<Option<usize>, Region> {
+        match self.above(row, column) {
+            Some(Above::Before) => match &self.carried[column] {
+                Some((_, region)) => Err(*region),
+                None => Ok(None),
+            },
+            Some(Above::Cell(cell)) => Ok(Some(cell)),
+            None => Ok(self.grid.cell(row, column)),
+        }
+    }
+
     /// Where on the page a value is: in its cell, also when that covers other rows, or in the
     /// whole row for what no column has.
     pub(super) fn region(
@@ -541,12 +773,13 @@ impl Table {
     ) -> Region {
         let edges = match column {
             None => self.grid.bounds(&(row..row + 1), &(0..self.grid.columns())),
-            Some(column) => match (self.above(row, column)).or(self.grid.cell(row, column)) {
-                Some(cell) => {
+            Some(column) => match self.cell_with(row, column) {
+                Err(region) => return region,
+                Ok(Some(cell)) => {
                     let cell = &self.grid.cells[cell];
                     self.grid.bounds(&cell.rows, &cell.columns)
                 }
-                None => self.grid.bounds(&(row..row + 1), &(column..column + 1)),
+                Ok(None) => self.grid.bounds(&(row..row + 1), &(column..column + 1)),
             },
         };
         region(page, frame, edges, units)

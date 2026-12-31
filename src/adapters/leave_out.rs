@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The setting that names the rows, in the bindings of files that have columns.
 pub(super) const LEAVE_OUT: &str = "leave_out";
+/// The setting that names the row where a table ends.
+pub(super) const STOP_AT: &str = "stop_at";
 
 /// What the cells of one column hold in the rows to leave out.
 #[derive(Default)]
@@ -26,8 +28,26 @@ impl LeaveOut {
     /// A column maps to a text, to a list of them, or to `{"equals": ..., "starts_with":
     /// ...}` with either or both.
     pub(super) fn from_binding(binding: &Binding) -> Result<Self> {
-        let invalid = |why: String| err("INVALID_BINDING", format!("{LEAVE_OUT}{why}"));
-        let Some(declared) = binding.settings.get(LEAVE_OUT) else {
+        Self::from_setting(binding, LEAVE_OUT)
+    }
+
+    /// The rows where a table ends, which are said the same way. A blank cell says nothing of
+    /// that, as every table has some.
+    pub(super) fn stops(binding: &Binding) -> Result<Self> {
+        let stops = Self::from_setting(binding, STOP_AT)?;
+        let mut texts = stops.columns.iter().flat_map(|(_, texts)| &texts.equals);
+        match texts.any(String::is_empty) {
+            true => Err(err(
+                "INVALID_BINDING",
+                format!("{STOP_AT} needs texts that are not empty"),
+            )),
+            false => Ok(stops),
+        }
+    }
+
+    fn from_setting(binding: &Binding, key: &str) -> Result<Self> {
+        let invalid = |why: String| err("INVALID_BINDING", format!("{key}{why}"));
+        let Some(declared) = binding.settings.get(key) else {
             return Ok(Self::default());
         };
         let declared = declared.as_object().ok_or_else(|| {
@@ -77,6 +97,11 @@ impl LeaveOut {
             columns.push((column.clone(), found));
         }
         Ok(Self { columns })
+    }
+
+    /// Whether there are no rules.
+    pub(super) fn is_empty(&self) -> bool {
+        self.columns.is_empty()
     }
 
     /// The columns that the rules are about.

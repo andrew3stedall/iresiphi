@@ -3,13 +3,14 @@
 //! drawn lines, with where its headings are and which lines of text are in each row.
 //!
 //! Where the columns have no lines, a table starts at the names that are read.
+use super::super::super::leave_out::LeaveOut;
 use super::super::super::table_settings::{Naming, TableSettings, TableStrategy};
 use super::grid::{Exactness, Grid, Work, close_sides, joined};
-use super::gutters::{edges, is_row};
-use super::headings::{Box4, Heading, Line, Names, band_that_ends_at, headings, text_of};
+use super::gutters::{Extent, OVERHANG, edges, is_row};
+use super::headings::{Box4, Heading, Line, Names, band_that_ends_at, center, headings};
 use super::invalid;
 use super::rules::Rule;
-use super::text_rows::{column, dividers, end, rows};
+use super::text_rows::{Rows, column, dividers, end, rows};
 use super::words::Word;
 use crate::model::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,19 @@ pub(super) struct Shape {
     pub(super) below: usize,
     /// Whether nobody said what the names are.
     pub(super) is_proposed: bool,
+    /// Where the names are on the page, when only space divides the columns.
+    pub(super) headings: Vec<Heading>,
+    /// Where its columns are, for the same.
+    pub(super) extent: Extent,
+    /// Whether it has no names, but goes on with the table that was given.
+    pub(super) goes_on: bool,
+    /// Whether text that can go on is above the first row, and above another one.
+    pub(super) leads: bool,
+    pub(super) has_above: bool,
+    /// How many lines are not read, because the table stops at the first of them.
+    pub(super) stopped: usize,
+    /// How many lines are above it, for one that goes on.
+    pub(super) above: usize,
 }
 
 impl Shape {
@@ -47,8 +61,23 @@ impl Shape {
             is_spaced: false,
             below: 0,
             is_proposed: false,
+            headings: Vec::new(),
+            extent: Extent::default(),
+            goes_on: false,
+            leads: false,
+            has_above: false,
+            stopped: 0,
+            above: 0,
         }
     }
+}
+
+/// The table that lines without names can go on with.
+pub(super) struct Columns<'a> {
+    pub(super) names: &'a [Option<String>],
+    /// Where its names are, and its columns.
+    pub(super) headings: &'a [Heading],
+    pub(super) extent: &'a Extent,
 }
 
 /// What the tables of a page are found from.
@@ -64,6 +93,11 @@ pub(super) struct Finder<'a, 'w, 'c> {
     pub(super) level: Vec<i64>,
     pub(super) exact: Exactness,
     pub(super) work: &'w mut Work<'c>,
+    /// The table that the first lines can go on with, until they do, and the same always.
+    pub(super) before: Option<&'a Columns<'a>>,
+    pub(super) known: Option<&'a Columns<'a>>,
+    /// Whether the first table is a part of one that started on a page before.
+    pub(super) is_part: bool,
 }
 
 /// Where a table starts: the lines with its names, and these.
@@ -72,6 +106,8 @@ struct Start {
     headings: Vec<Heading>,
     /// Whether these are the texts of its first row, and the binding has the names.
     is_record: bool,
+    /// The names, when it goes on with a table that has them. Then these are also a row.
+    goes_on: Option<Vec<Option<String>>>,
 }
 
 /// Lines through a whole table.
@@ -104,7 +140,7 @@ impl Finder<'_, '_, '_> {
         use TableStrategy::{Explicit, Text};
         self.rules = joined(std::mem::take(&mut self.rules), self.exact);
         match (self.settings.vertical, self.settings.horizontal) {
-            (Text, Text) if self.is_open() => self.propose(),
+            (Text, Text) if self.is_open() && self.before.is_none() => self.propose(),
             (Text, Text) => self.spaced(),
             (Text, Explicit) => self.spaced_in_rows(),
             (Text, _) => self.spaced_between_lines(),
@@ -139,6 +175,87 @@ impl Finder<'_, '_, '_> {
         from: usize,
         cuts: Option<&[i64]>,
     ) -> Result<Option<Start>> {
+        if let Some(before) = self.before
+            && cuts.is_none_or(|cuts| are_same(cuts, &before.extent.edges, self.exact.snap))
+        {
+            let named = self.named_start(lines, from, cuts)?;
+            let named = named.filter(|start| !start.is_record);
+            let until = named
+                .as_ref()
+                .map_or(lines.len(), |start| start.lines.start);
+            if let Some(at) = self.goes_on_at(&lines[..until], from, before)? {
+                self.before = None;
+                return Ok(Some(Start {
+                    lines: at..at + 1,
+                    headings: before.headings.to_vec(),
+                    is_record: true,
+                    goes_on: Some(before.names.to_vec()),
+                }));
+            }
+        }
+        self.named_start(lines, from, cuts)
+    }
+
+    /// The first of `lines` that goes on with the table `before`.
+    fn goes_on_at(
+        &mut self,
+        lines: &[Line],
+        from: usize,
+        before: &Columns<'_>,
+    ) -> Result<Option<usize>> {
+        self.work.add(lines.len().saturating_sub(from))?;
+        let edges = &before.extent.edges;
+        let fits = |line: &Line| before.extent.has_row(&boxes(line));
+        let Some(first) = (from..lines.len()).find(|at| fits(&lines[*at])) else {
+            return Ok(None);
+        };
+        if self.settings.vertical.is_drawn() {
+            // All that is between the lines is of the table.
+            return Ok(Some(from));
+        }
+        let place = |name: &str| (before.names.iter()).position(|own| own.as_deref() == Some(name));
+        let own = |line: &Line| {
+            let filled = line.words.iter();
+            let mut filled = filled.map(|(_, word)| column(edges, center(word)));
+            let wrapped = self.settings.wrapped.iter().flatten();
+            let wrapped: BTreeSet<_> = wrapped.filter_map(|name| place(name)).collect();
+            // Where no text goes on, each line is a row, also one with a single text.
+            let is_each = self.settings.wrapped.as_ref().is_some_and(Vec::is_empty);
+            is_each
+                || filled.all(|column| wrapped.contains(&column))
+                || says(
+                    &self.settings.leave_out,
+                    before.names,
+                    edges,
+                    line,
+                    self.words,
+                )
+        };
+        let mut at = first;
+        while at > from {
+            let (above, line) = (&lines[at - 1], &lines[at]);
+            let height = above.height().min(line.height());
+            if line.middle() - above.middle() > 3 * height {
+                break;
+            }
+            if !own(above) {
+                return Err(invalid(
+                    "text just above the first row that fits the columns of the table before it is not clearly a part of it",
+                )
+                .with_remediation("If it is not, leave it out with crop. If it is the rest of a text, name its column in wrapped_columns."));
+            }
+            at -= 1;
+        }
+        Ok(Some(at))
+    }
+
+    /// The next table that starts at its names, or at a row where the binding has those.
+    fn named_start(
+        &mut self,
+        lines: &[Line],
+        from: usize,
+        cuts: Option<&[i64]>,
+    ) -> Result<Option<Start>> {
         if let Naming::Columns(names) = &self.settings.naming {
             for (at, line) in lines.iter().enumerate().skip(from) {
                 self.work.add(line.words.len())?;
@@ -156,6 +273,7 @@ impl Finder<'_, '_, '_> {
                         lines: at..at + 1,
                         headings: headings(band, &none, &[], self.words, self.work)?,
                         is_record: true,
+                        goes_on: None,
                     }));
                 }
             }
@@ -184,6 +302,7 @@ impl Finder<'_, '_, '_> {
                     lines,
                     headings,
                     is_record: false,
+                    goes_on: None,
                 }));
             }
         }
@@ -199,6 +318,19 @@ impl Finder<'_, '_, '_> {
         while let Some(start) = next.take() {
             let after = start.lines.end;
             let table;
+            if start.goes_on.is_some() {
+                // What is below its first line and has names is another table.
+                next = self.start(&lines, after, None)?;
+                next = next.filter(|next| !next.is_record);
+                let last = next.as_ref().map_or(lines.len(), |next| next.lines.start);
+                let first = start.lines.start;
+                let to = first + end(None, &lines[first..last]);
+                table = self.spaced_table(&lines, &start, to)?;
+                let mut shape = self.with_below(table, &lines[to..last])?;
+                shape.above = first;
+                shapes.push(shape);
+                continue;
+            }
             if start.is_record {
                 let to = start.lines.start + end(None, &lines[start.lines.start..]);
                 self.check_above(&lines[from..], &start, from)?;
@@ -250,15 +382,65 @@ impl Finder<'_, '_, '_> {
             false => start.lines.end,
         };
         let body = &lines[first..to];
-        let edges = edges(&start.headings, body, self.names.wanted, self.work)?;
+        let edges = self.edges(start, body)?;
         let names = self.names_of(start, &edges);
         let head = (!start.is_record).then(|| &lines[start.lines.clone()]);
-        let shape = self.text_table(head, body, &edges, names, true)?;
+        let mut shape = self.text_table(head, body, &edges, names, true)?;
+        shape.headings.clone_from(&start.headings);
+        shape.goes_on = start.goes_on.is_some();
         Ok((shape, edges))
+    }
+
+    /// The edges of the columns of a table that starts there. One that goes on has those of the
+    /// table before, as few rows can leave them open, unless a text goes over them.
+    fn edges(&mut self, start: &Start, body: &[Line]) -> Result<Vec<i64>> {
+        let before = self.known.filter(|_| start.goes_on.is_some());
+        let extent = before.map(|before| before.extent);
+        let Some((extent, before)) = extent.map(|extent| (extent, &extent.edges)) else {
+            return edges(&start.headings, body, self.names.wanted, self.work);
+        };
+        let words = || {
+            body.iter()
+                .flat_map(|line| &line.words)
+                .map(|(_, word)| word)
+        };
+        let is_over = |word: &Box4| {
+            let over = (word[3] - word[1]) / OVERHANG;
+            let inner = &before[1..before.len() - 1];
+            let mut inner = inner.iter();
+            inner.any(|edge| word[0] + over < *edge && *edge < word[2] - over)
+        };
+        if !words().any(is_over) {
+            return Ok(before.to_vec());
+        }
+        let own = edges(&start.headings, body, self.names.wanted, self.work)?;
+        // Each text has to be in the column that has texts above it on the page before.
+        let is_there = |line: &Line| {
+            let mut texts = line.texts().into_iter();
+            texts.all(|text| {
+                let words = &line.words[text.clone()];
+                let (from, to) = line.bounds(&text);
+                let place = extent.column(&[from, words[0].1[1], to, words[0].1[3]]);
+                place.is_ok_and(|place| {
+                    let mut words = words.iter().map(|(_, word)| column(&own, center(word)));
+                    place.is_none_or(|place| words.all(|own| own == place))
+                })
+            })
+        };
+        match own.len() != before.len() || !body.iter().all(is_there) {
+            true => Err(invalid(
+                "the texts are not in the columns of the table that they seem to go on with",
+            )
+            .with_remediation("Say where the columns are with vertical_strategy explicit and explicit_vertical_lines, or leave this page out with pages.")),
+            false => Ok(own),
+        }
     }
 
     /// The name of each column between `edges`.
     fn names_of(&self, start: &Start, edges: &[i64]) -> Vec<Option<String>> {
+        if let Some(names) = &start.goes_on {
+            return names.clone();
+        }
         if let Naming::Columns(names) = &self.settings.naming {
             return match names.len() == edges.len() - 1 {
                 true => names.clone(),
@@ -288,24 +470,34 @@ impl Finder<'_, '_, '_> {
         names: Vec<Option<String>>,
         is_spaced: bool,
     ) -> Result<Shape> {
+        let words = self.words;
+        // The table ends above the line that says so, whatever else that is.
+        let whole = body.len();
+        let stops = &self.settings.stop_at;
+        let stop = body
+            .iter()
+            .position(|line| says(stops, &names, edges, line, words));
+        let body = &body[..stop.unwrap_or(whole)];
         let wrapped = self.settings.wrapped.as_ref().map(|wrapped| {
             let at = |name: &String| names.iter().position(|own| own.as_ref() == Some(name));
             wrapped.iter().filter_map(at).collect::<BTreeSet<_>>()
         });
-        let place = |name: &str| names.iter().position(|own| own.as_deref() == Some(name));
         let leave_out = &self.settings.leave_out;
-        let has_all = leave_out.columns().all(|name| place(name).is_some());
-        let left_out = has_all.then(|| leave_out.locate(place)).transpose()?;
-        let words = self.words;
-        let is_left_out = |line: &Line| {
-            left_out.as_ref().is_some_and(|rules| {
-                rules.has_text(|at| {
-                    let own = line.between(edges[at], edges[at + 1]);
-                    own.map(|own| text_of(&own, &(0..own.words.len()), words))
-                })
-            })
-        };
-        let (rows, alone) = rows(body, edges, wrapped.as_ref(), is_left_out, self.work)?;
+        let is_left_out = |line: &Line| says(leave_out, &names, edges, line, words);
+        let is_part = std::mem::take(&mut self.is_part);
+        let Rows {
+            rows,
+            alone,
+            leads,
+            has_above,
+        } = rows(
+            body,
+            edges,
+            wrapped.as_ref(),
+            is_left_out,
+            is_part,
+            self.work,
+        )?;
         let spans = |lines: &mut dyn Iterator<Item = &Line>| {
             lines.fold((i64::MAX, i64::MIN), |(top, bottom), line| {
                 (top.min(line.top), bottom.max(line.bottom))
@@ -327,15 +519,24 @@ impl Finder<'_, '_, '_> {
             }
         }
         let grid = self.grid(edges, &dividers(&places))?;
+        let own = head.into_iter().flatten().chain(body);
         Ok(Shape {
-            grid,
+            extent: Extent::new(edges, own, self.repeats(&names)),
             names: Some((names, first)),
             rows: Some(numbers),
             alone: alone.into_iter().map(|row| row + first).collect(),
             is_spaced,
-            below: 0,
-            is_proposed: false,
+            leads,
+            has_above,
+            stopped: whole - body.len(),
+            ..Shape::drawn(grid)
         })
+    }
+
+    /// The columns that take the value above them.
+    fn repeats(&self, names: &[Option<String>]) -> BTreeSet<usize> {
+        let place = |name: &String| names.iter().position(|own| own.as_ref() == Some(name));
+        self.settings.repeated.iter().filter_map(place).collect()
     }
 
     fn grid(&mut self, xs: &[i64], ys: &[i64]) -> Result<Grid> {
@@ -349,7 +550,18 @@ impl Finder<'_, '_, '_> {
 
     /// Count the lines below a table, unless one is as its rows are.
     fn with_below(&self, (mut shape, edges): (Shape, Vec<i64>), below: &[Line]) -> Result<Shape> {
-        if !self.is_open() && below.iter().any(|line| is_row(&edges, &boxes(line))) {
+        let none = Vec::new();
+        let names = shape.names.as_ref().map_or(&none, |(names, _)| names);
+        let stops = |line: &&Line| says(&self.settings.stop_at, names, &edges, line, self.words);
+        let to = match shape.stopped {
+            0 => below
+                .iter()
+                .position(|line| stops(&line))
+                .unwrap_or(below.len()),
+            _ => 0,
+        };
+        let is_row = |line: &Line| shape.extent.has_row(&boxes(line));
+        if !self.is_open() && below[..to].iter().any(is_row) {
             return Err(invalid("there is a wide gap in the table, and a line below it fits its columns")
                 .with_remediation("If it is part of the table, say where the rows are with horizontal_strategy explicit. If it is not, leave it out with crop or outside_bbox."));
         }
@@ -403,6 +615,7 @@ impl Finder<'_, '_, '_> {
                     lines: band.clone(),
                     headings,
                     is_record: false,
+                    goes_on: None,
                 };
                 // What makes no table is no proposal. Limits and cancelling are not about that.
                 match self.spaced_table(&lines, &start, to) {
@@ -436,10 +649,11 @@ impl Finder<'_, '_, '_> {
         let mut shapes = Vec::new();
         let mut from = 0;
         while let Some(start) = self.start(&lines, from, None)? {
-            let next = match start.is_record {
+            let next = match start.is_record && start.goes_on.is_none() {
                 true => None,
                 false => self.start(&lines, start.lines.end, None)?,
             };
+            let next = next.filter(|next| !next.is_record);
             let last = next.map_or(lines.len(), |next| next.lines.start);
             let table = self.between_lines(&lines[..last], &start, from)?;
             shapes.push(table);
@@ -506,7 +720,7 @@ impl Finder<'_, '_, '_> {
         if start.is_record {
             body.insert(0, head[0].clone());
         }
-        let edges = edges(&start.headings, &body, self.names.wanted, self.work)?;
+        let edges = self.edges(start, &body)?;
         if rest[inside..]
             .iter()
             .any(|line| is_row(&edges, &boxes(line)))
@@ -516,13 +730,13 @@ impl Finder<'_, '_, '_> {
         }
         let names = self.names_of(start, &edges);
         Ok(Shape {
-            grid: self.grid(&edges, &ys)?,
+            extent: Extent::new(&edges, head.iter().chain(&body), self.repeats(&names)),
             names: Some((names, usize::from(!start.is_record))),
-            rows: None,
-            alone: BTreeSet::new(),
             is_spaced: true,
             below: rest.len() - inside,
-            is_proposed: false,
+            headings: start.headings.clone(),
+            goes_on: start.goes_on.is_some(),
+            ..Shape::drawn(self.grid(&edges, &ys)?)
         })
     }
 
@@ -534,6 +748,14 @@ impl Finder<'_, '_, '_> {
         let lines = lines.filter(|line| (top..=bottom).contains(&line.middle()));
         let lines: Vec<Line> = lines.cloned().collect();
         let (start, first) = match self.settings.naming {
+            _ if self.before.is_some() => {
+                let start = self.start(&lines, 0, None)?;
+                let Some(mut start) = start.filter(|start| start.goes_on.is_some()) else {
+                    return Ok(Vec::new());
+                };
+                start.lines = 0..1;
+                (start, 0)
+            }
             Naming::Columns(_) => {
                 let Some(start) = self.start(&lines, 0, None)? else {
                     return Ok(Vec::new());
@@ -560,6 +782,7 @@ impl Finder<'_, '_, '_> {
                         lines: from..to,
                         headings: found,
                         is_record: false,
+                        goes_on: None,
                     },
                     last,
                 )
@@ -569,16 +792,16 @@ impl Finder<'_, '_, '_> {
             true => &lines[..],
             false => &lines[start.lines.end..],
         };
-        let edges = edges(&start.headings, body, self.names.wanted, self.work)?;
+        let edges = self.edges(&start, body)?;
         let names = self.names_of(&start, &edges);
+        let head = lines[start.lines.clone()].iter();
         Ok(vec![Shape {
-            grid: self.grid(&edges, &ys)?,
+            extent: Extent::new(&edges, head.chain(body), self.repeats(&names)),
             names: Some((names, first)),
-            rows: None,
-            alone: BTreeSet::new(),
             is_spaced: true,
-            below: 0,
-            is_proposed: false,
+            headings: start.headings.clone(),
+            goes_on: start.goes_on.is_some(),
+            ..Shape::drawn(self.grid(&edges, &ys)?)
         }])
     }
 
@@ -635,22 +858,26 @@ impl Finder<'_, '_, '_> {
                 true => start.lines.start,
                 false => start.lines.end,
             };
-            let next = match start.is_record {
-                true => None,
-                false => self.start(&lines, first, Some(edges))?,
+            let next = match (start.is_record, &start.goes_on) {
+                (true, None) => None,
+                (true, Some(_)) => self.start(&lines, start.lines.end, Some(edges))?,
+                (false, _) => self.start(&lines, first, Some(edges))?,
             };
+            let next = next.filter(|next| !next.is_record);
             let last = next.map_or(lines.len(), |next| next.lines.start);
             let to = match (is_whole, start.is_record) {
                 (true, _) => last,
                 (false, true) => first + end(None, &lines[first..last]),
                 (false, false) => first + end(Some(&lines[first - 1]), &lines[first..last]),
             };
-            if start.is_record && !is_whole {
+            if start.is_record && !is_whole && start.goes_on.is_none() {
                 self.check_above(&lines[from..], &start, from)?;
             }
             let names = self.names_of(&start, edges);
             let head = (!start.is_record).then(|| &lines[start.lines.clone()]);
-            let shape = self.text_table(head, &lines[first..to], edges, names, false)?;
+            let mut shape = self.text_table(head, &lines[first..to], edges, names, false)?;
+            shape.goes_on = start.goes_on.is_some();
+            shape.above = if shape.goes_on { first } else { 0 };
             shapes.push(self.with_below((shape, edges.to_vec()), &lines[to..last])?);
             from = last;
         }
@@ -667,6 +894,7 @@ impl Finder<'_, '_, '_> {
                     self.work,
                 )?,
                 is_record: false,
+                goes_on: None,
             };
             let names = self.names_of(&start, edges);
             let head = (rows > 0).then(|| &lines[..rows]);
@@ -725,6 +953,37 @@ impl Finder<'_, '_, '_> {
         let grid = Grid::of(&rules, self.exact, self.work)?;
         Ok(grid.map(Shape::drawn).into_iter().collect())
     }
+}
+
+/// Whether the places of the columns of two tables are the same, but for so much.
+pub(super) fn are_same(some: &[i64], others: &[i64], snap: i64) -> bool {
+    let mut pairs = some.iter().zip(others);
+    some.len() == others.len() && pairs.all(|(one, other)| (one - other).abs() <= snap)
+}
+
+/// Whether `rules` are about a line, by its texts in the columns with these names between these
+/// edges. A table that lacks one of the columns has no such line.
+pub(super) fn says(
+    rules: &LeaveOut,
+    names: &[Option<String>],
+    edges: &[i64],
+    line: &Line,
+    words: &[Word],
+) -> bool {
+    let place = |name: &str| names.iter().position(|own| own.as_deref() == Some(name));
+    if rules.is_empty() || !rules.columns().all(|name| place(name).is_some()) {
+        return false;
+    }
+    let rules = rules.locate(place);
+    rules.is_ok_and(|rules| {
+        rules.has_text(|at| {
+            // What is beside the table counts as in the outer column.
+            let own = line.words.iter();
+            let own = own.filter(|(_, word)| column(edges, center(word)) == at);
+            let own: Vec<_> = own.map(|(at, _)| words[*at].text.as_str()).collect();
+            (!own.is_empty()).then(|| own.join(" "))
+        })
+    })
 }
 
 /// The box of each text of a line.

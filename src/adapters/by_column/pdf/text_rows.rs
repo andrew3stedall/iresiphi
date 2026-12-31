@@ -49,19 +49,34 @@ enum Role {
     Rest,
 }
 
-/// The rows that `lines` make in columns between `edges`, and which of them have text in one
-/// column only, where the binding does not say whether that goes on with another row.
+/// The rows that lines of text make.
+pub(super) struct Rows {
+    pub(super) rows: Vec<Row>,
+    /// Those with text in one column only, where the binding does not say whether that goes on
+    /// with another row.
+    pub(super) alone: BTreeSet<usize>,
+    /// Whether the first row starts with a line that has only text that can go on, and whether
+    /// another row has such a line above its own.
+    pub(super) leads: bool,
+    pub(super) has_above: bool,
+}
+
+/// The rows that `lines` make in columns between `edges`. Where they are a part of a table that
+/// started on a page before, text at the top that can go on stays a row of its own.
 pub(super) fn rows(
     lines: &[Line],
     edges: &[i64],
     wrapped: Option<&BTreeSet<usize>>,
     is_left_out: impl Fn(&Line) -> bool,
+    is_part: bool,
     work: &mut Work<'_>,
-) -> Result<(Vec<Row>, BTreeSet<usize>)> {
+) -> Result<Rows> {
     let mut roles = Vec::with_capacity(lines.len());
     let mut alone = BTreeSet::new();
+    let mut is_single = false;
     for (at, line) in lines.iter().enumerate() {
         work.add(line.words.len())?;
+        is_single = false;
         let filled = line
             .words
             .iter()
@@ -75,10 +90,18 @@ pub(super) fn rows(
             if wrapped.is_none() && filled.len() == 1 && edges.len() > 2 {
                 alone.insert(at);
             }
+            is_single = filled.len() == 1 && edges.len() > 2;
             Role::Main
         });
     }
     let gap = |at: usize| lines[at + 1].middle() - lines[at].middle();
+    // One text further below than any row can as well be the foot of the page.
+    if is_single && let Some(last) = lines.len().checked_sub(2) {
+        let widest = (0..last).map(gap).max();
+        if widest.is_some_and(|widest| gap(last) * 4 > widest * 5) {
+            alone.insert(last + 1);
+        }
+    }
     let mains: Vec<usize> = (0..lines.len())
         .filter(|at| roles[*at] != Role::Rest)
         .collect();
@@ -141,6 +164,19 @@ pub(super) fn rows(
             }
         }
     }
+    // Rows that are left out say nothing of what is above them.
+    let first = roles.iter().position(|role| *role == Role::Main);
+    let first = first.unwrap_or(lines.len());
+    let leads = (0..first).any(|at| roles[at] == Role::Rest && owner[at] == first);
+    let has_above = (first + 1..lines.len()).any(|at| owner[at] > at);
+    if is_part {
+        let mut lead = None;
+        for at in 0..first {
+            if roles[at] == Role::Rest {
+                owner[at] = *lead.get_or_insert(at);
+            }
+        }
+    }
     let mut rows: Vec<Row> = Vec::new();
     let mut before = None;
     for (at, own) in owner.into_iter().enumerate() {
@@ -154,8 +190,13 @@ pub(super) fn rows(
         [line] => (alone.contains(&line) || roles[line] == Role::Rest).then_some(at),
         _ => None,
     };
-    let lone = rows.iter().enumerate().filter_map(lone).collect();
-    Ok((rows, lone))
+    let alone = rows.iter().enumerate().filter_map(lone).collect();
+    Ok(Rows {
+        rows,
+        alone,
+        leads,
+        has_above,
+    })
 }
 
 /// The column that a place is in. One beside the table counts as in the outer column.

@@ -73,7 +73,7 @@ with rsp.run(recipe, files) as result:
 ### Syntax
 
 ```python signature
-rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, header_rows=None, columns=None, repeated_columns=None, wrapped_columns=None, leave_out=None, pages=None, table_index=None, crop=None, within_bbox=None, outside_bbox=None, vertical_strategy=None, horizontal_strategy=None, explicit_vertical_lines=None, explicit_horizontal_lines=None, snap_tolerance=None, join_tolerance=None, intersection_tolerance=None, edge_min_length=None, date_format=None, timestamp_format=None, timezone=None, number_format=None)
+rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, header_rows=None, columns=None, repeated_columns=None, wrapped_columns=None, leave_out=None, pages=None, table_index=None, crop=None, within_bbox=None, outside_bbox=None, vertical_strategy=None, horizontal_strategy=None, explicit_vertical_lines=None, explicit_horizontal_lines=None, continuation=None, stop_at=None, snap_tolerance=None, join_tolerance=None, intersection_tolerance=None, edge_min_length=None, date_format=None, timestamp_format=None, timezone=None, number_format=None)
 ```
 
 ### Arguments
@@ -88,8 +88,10 @@ The others are only for `mode="table"`, and [PDF sources](../../pdf.md#tables) e
 
 - **`header_row`**, **`header_rows`**, **`columns`** *(optional)*: Where the column names are, or the names themselves from the left. A heading over several columns gives names such as `Price / Unit`.
 - **`repeated_columns`** *(optional)*: The columns in which every row that a merged cell covers has its value. In others only the first row has it. Without lines, an empty cell has the last value above it.
-- **`wrapped_columns`** *(optional)*: The columns whose text can go on over several lines of a row, for tables without lines between the rows.
+- **`wrapped_columns`** *(optional)*: The columns whose text can go on over several lines of a row, for tables without lines between the rows, or cut by a page break.
 - **`leave_out`** *(optional)*: Rows that are not records, such as subtotals, as for `csv`.
+- **`continuation`** *(optional, default `"none"`)*: Whether the first table of a page goes on with the last one of the page before: `"repeated_header"` when both have the same names, or `"same_columns"` when the columns are at the same places, also without names. See [Tables over several pages](../../pdf.md#tables-over-several-pages).
+- **`stop_at`** *(optional)*: The row where a table ends, written as in `leave_out`. It and what is below it are not read.
 - **`pages`**, **`table_index`**, **`crop`**, **`within_bbox`**, **`outside_bbox`** *(optional)*: Which pages, tables or parts of a page are read.
 - **`vertical_strategy`**, **`horizontal_strategy`** *(optional)*: What divides the columns and the rows: `"lines"`, `"lines_strict"`, `"text"` for the space between texts, or `"explicit"` for the places in **`explicit_vertical_lines`** and **`explicit_horizontal_lines`**. See [Tables without lines](../../pdf.md#tables-without-lines).
 - **`snap_tolerance`**, **`join_tolerance`**, **`intersection_tolerance`**, **`edge_min_length`** *(optional)*: What counts as a line of a table. Lengths are `int`, `Decimal` or text, and never `float`.
@@ -192,6 +194,39 @@ Hex bolt M8 zinc plated 1250.50
 Washer 3.00
 Wall anchor 10.00
 1
+```
+
+The table in [pdf_long_tables.pdf](../../../tests/fixtures/pdf_long_tables.pdf) goes over three pages. The last one does not have the names, and a page break goes through a row:
+
+```python
+class Part(rsp.Record, identity=["page", "table", "row"]):
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    order = rsp.text("Order")
+    item = rsp.text("Item")
+    amount = rsp.decimal("Amount")
+
+
+parts = rsp.source("parts", Part)
+found = rsp.output("found", one_row_per=parts,
+                   columns={"order": parts.order, "item": parts.item, "amount": parts.amount})
+binding = rsp.pdf("pdf_long_tables.pdf", mode="table", ocr="never", continuation="same_columns",
+                  repeated_columns=["Order"], wrapped_columns=["Item"], stop_at={"Order": "Total"},
+                  leave_out={"Order": {"starts_with": "Carried"}}, number_format={"thousands": ","})
+with rsp.run(rsp.recipe("parts", found), {"parts": binding}, rsp.policy(evidence="full")) as result:
+    for row in result.rows("found"):
+        print(row["order"], row["item"], row["amount"])
+    print([place["page"] for place in result.evidence()[1]["field_locations"]["item"]])
+```
+
+```text
+A1 Hex bolt M8 4.00
+A1 Threaded rod zinc plated 1250.50
+A1 Washer 3.00
+B2 Wall anchor 10.00
+B2 Drill 20.00
+[1, 2]
 ```
 
 ---

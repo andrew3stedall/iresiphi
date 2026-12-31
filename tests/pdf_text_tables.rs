@@ -160,6 +160,29 @@ fn a_column_can_be_empty_and_a_text_can_have_gaps() {
 }
 
 #[test]
+fn a_long_text_keeps_its_last_word_when_most_rows_lack_a_value() {
+    let content = texts(&[
+        (50, 100, "Item"),
+        (220, 100, "Code"),
+        (280, 100, "Place"),
+        (50, 120, "bolt of zinc coated steel"),
+        (220, 120, "C1"),
+        (50, 140, "nut"),
+        (220, 140, "C2"),
+        (280, 140, "P2"),
+        (50, 160, "nylon nut"),
+        (280, 160, "P3"),
+    ]);
+    let case = spaced(&page(&content), &["Item", "Code", "Place"]);
+    let wanted = said(&[
+        &["bolt of zinc coated steel", "C1", "-"],
+        &["nut", "C2", "P2"],
+        &["nylon nut", "-", "P3"],
+    ]);
+    assert_eq!(case.rows(), wanted);
+}
+
+#[test]
 fn names_that_are_close_to_each_other_are_told_apart() {
     let content = texts(&[
         (50, 100, "Item"),

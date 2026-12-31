@@ -17,6 +17,8 @@ TABLES = FIXTURES / 'pdf_tables.pdf'
 DRAWN = json.loads((FIXTURES / 'pdf_tables.parity.json').read_text(encoding='utf-8'))
 TEXT_TABLES = FIXTURES / 'pdf_text_tables.pdf'
 SPACED = json.loads((FIXTURES / 'pdf_text_tables.parity.json').read_text(encoding='utf-8'))
+LONG_TABLES = FIXTURES / 'pdf_long_tables.pdf'
+LONG = json.loads((FIXTURES / 'pdf_long_tables.parity.json').read_text(encoding='utf-8'))
 KINDS = {'int64': int, 'decimal': Decimal, 'string': str}
 
 
@@ -184,6 +186,27 @@ class Pdf(unittest.TestCase):
         with self.assertRaises(rsp.IresiphiError) as raised:
             rsp.run(recipe, {'rows': table(wrapped_columns=None)}, policy)
         self.assertEqual({name: raised.exception.record[name] for name in SPACED['not_wrapped']}, SPACED['not_wrapped'])
+
+    def test_a_table_over_several_pages_is_what_rust_and_node_read(self):
+        def table(**settings):
+            return rsp.pdf(LONG_TABLES, **{
+                'mode': 'table', 'ocr': 'never', 'continuation': 'same_columns',
+                'stop_at': {'Order': 'Total'}, 'leave_out': {'Order': {'starts_with': 'Carried'}},
+                'repeated_columns': 'Order', 'wrapped_columns': 'Item',
+                'number_format': {'thousands': ','}, **settings})
+
+        self.assertEqual(table()['settings'], LONG['settings'])
+        recipe, policy = rsp.Recipe(LONG['canonical_json']), rsp.policy(evidence='full')
+        with rsp.run(recipe, {'rows': table()}, policy) as result:
+            self.assertEqual(list(result.rows('out')), [plain(row) for row in LONG['rows']])
+            self.assertEqual(placed(result.evidence(), 'source'), LONG['primary'])
+            source = result.manifest['sources']['rows']
+            self.assertEqual({name: source[name] for name in LONG['source']}, LONG['source'])
+        self.assertEqual(rsp.inspect(table(), key=['page', 'table', 'row']), LONG['contents'])
+        with self.assertRaises(rsp.IresiphiError) as raised:
+            rsp.run(recipe, {'rows': table(continuation='repeated_header')}, policy)
+        record = raised.exception.record
+        self.assertEqual({name: record[name] for name in LONG['repeated_header']}, LONG['repeated_header'])
 
     def test_a_limit_can_be_set(self):
         for limit in ('pdf_pages', 'pdf_stream_bytes', 'pdf_tokens'):
