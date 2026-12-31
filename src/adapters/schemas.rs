@@ -87,7 +87,7 @@ pub fn inspect_schemas_with_cancel(
             let mode = super::pdf_settings::pdf_settings(binding)
                 .map_err(subject)?
                 .mode;
-            super::pdf_settings::word_columns(source, mode).map_err(subject)?;
+            super::pdf_settings::pdf_columns(source, mode).map_err(subject)?;
             continue;
         }
         if binding.adapter == Adapter::Postgres {

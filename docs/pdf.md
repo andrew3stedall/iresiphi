@@ -30,7 +30,7 @@ The [Python reference](wiki/builders/runtime-bindings-policy.md#pdf) has an exam
 | `mode` | `"words"`, `"lines"` or `"blocks"`, required | What each record is. See [What a record has](#what-a-record-has) |
 | `ocr` | `"never"`, required | Read only the text that the file has. The default will be `"auto"`, which does not work yet, so leaving it out fails with `UNSUPPORTED_OPERATION`, as do `"auto"` and `"always"` |
 | `field_bboxes` (`fieldBboxes` in TypeScript) | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
-| `units` | `"points"` (default), `"normalized"` | What the edges of a word are measured in. See [Places on a page](#places-on-a-page) |
+| `units` | `"points"` (default), `"normalized"` | What the edges of a record are measured in. See [Places on a page](#places-on-a-page) |
 
 A source is read from one file. Other settings, other values and lists of files fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. `inspect` does not work for PDF files yet.
 
@@ -76,8 +76,8 @@ The text of an annotation, such as a stamp or a form field, is placed as part of
 
 - A word ends at a space, and where the gap to the next letter is more than a tenth of the font size. Letters that are moved closer together stay in one word.
 - Text that is drawn again at almost the same place, to make it bold, is read once.
-- Words are on one line when their baselines are at most half the font size apart. Smaller text that is raised or lowered beside a word, such as the number of a note, is on the line of that word, but is a word of its own. So `12.50` with a note 2 is not read as `12.502`.
-- Text that runs up or down the page is put in order like all other text, from the top down. So each of its words is a line of its own, and those of a line that runs up come last first.
+- A line starts with the highest word that is on no line yet. Words are on it when their baselines are at most half a font size below that of its first word, and the smaller of the two sizes counts. Smaller text that is raised or lowered beside a word, such as the number of a note, is on the line of that word, but is a word of its own. So `12.50` with a note 2 is not read as `12.502`.
+- Text that runs up or down the page is put in order like all other text, from the top down. So its words are usually lines of their own, and those of a line that runs up come last first. Texts beside each other that start at the same height, such as the turned headings of a table, are on one line.
 - A block ends where the gap to the next line is higher than the taller of the two lines.
 - Lines are read from the top down, and each from the left. **Columns of text beside each other are read across, row by row.** Use the coordinates to tell them apart.
 

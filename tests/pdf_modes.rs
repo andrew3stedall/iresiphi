@@ -140,6 +140,20 @@ fn all_modes_have_the_same_words_and_numbers() {
 }
 
 #[test]
+fn lines_do_not_depend_on_when_they_are_drawn() {
+    let parts = [
+        at(72, 100, "left"),
+        at(200, 106, "right"),
+        at(72, 120, "next"),
+    ];
+    let reversed: Vec<_> = parts.iter().rev().cloned().collect();
+    for mode in ["lines", "blocks"] {
+        let read = |parts: &[String]| read(&page(&parts.concat()), mode);
+        assert_eq!(read(&parts), read(&reversed));
+    }
+}
+
+#[test]
 fn evidence_points_to_the_line_or_block() {
     let content = two_columns();
     let bytes = pages(HELVETICA, &[("", ""), ("", &content)], &[]);
@@ -205,5 +219,10 @@ fn the_limit_of_a_field_holds_for_all_the_text_of_a_record() {
         let error = limited(mode, longest - 1).error();
         assert_eq!(error.code, "RESOURCE_LIMIT", "{mode}");
         assert!(!format!("{error:?}").contains("two"));
+        // Text that nothing reads is not put together.
+        let mut without = limited(mode, longest - 1);
+        let source = &mut without.recipe.sources[0];
+        source.projection.fields.remove("text");
+        assert!(without.read().is_ok(), "{mode}");
     }
 }

@@ -33,18 +33,18 @@ impl PdfMode {
     }
 
     /// Whether a record has `column`. A block has no one line, and neither has one word.
-    fn has(self, column: WordColumn) -> bool {
-        match column {
-            WordColumn::Word => self == Self::Words,
-            WordColumn::Line => self != Self::Blocks,
-            _ => true,
+    fn has(self, column: PdfColumn) -> bool {
+        match self {
+            Self::Words => true,
+            Self::Lines => column != PdfColumn::Word,
+            Self::Blocks => !matches!(column, PdfColumn::Word | PdfColumn::Line),
         }
     }
 }
 
 /// What a word, line or block has. A recipe reads each by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WordColumn {
+pub(super) enum PdfColumn {
     Page,
     Block,
     Line,
@@ -56,18 +56,18 @@ pub(super) enum WordColumn {
     Origin,
 }
 
-const WORD_COLUMNS: [(&str, WordColumn); 11] = [
-    ("page", WordColumn::Page),
-    ("block_id", WordColumn::Block),
-    ("line_id", WordColumn::Line),
-    ("word_id", WordColumn::Word),
-    ("text", WordColumn::Text),
-    ("x0", WordColumn::Edge(0)),
-    ("y0", WordColumn::Edge(1)),
-    ("x1", WordColumn::Edge(2)),
-    ("y1", WordColumn::Edge(3)),
-    ("confidence", WordColumn::Confidence),
-    ("origin", WordColumn::Origin),
+const PDF_COLUMNS: [(&str, PdfColumn); 11] = [
+    ("page", PdfColumn::Page),
+    ("block_id", PdfColumn::Block),
+    ("line_id", PdfColumn::Line),
+    ("word_id", PdfColumn::Word),
+    ("text", PdfColumn::Text),
+    ("x0", PdfColumn::Edge(0)),
+    ("y0", PdfColumn::Edge(1)),
+    ("x1", PdfColumn::Edge(2)),
+    ("y1", PdfColumn::Edge(3)),
+    ("confidence", PdfColumn::Confidence),
+    ("origin", PdfColumn::Origin),
 ];
 
 /// What a binding says about how a PDF is read. It always reads the text that the file itself
@@ -128,8 +128,8 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
     }
     let mode = settings.get(MODE).and_then(Json::as_str);
     let mode = mode.and_then(PdfMode::named).ok_or_else(|| {
-        let known: Vec<_> = PdfMode::ALL.iter().map(|each| each.as_str()).collect();
-        let known = known.join(", ");
+        let known = PdfMode::ALL.iter().map(|each| each.as_str());
+        let known = known.collect::<Vec<_>>().join(", ");
         invalid(format!("a PDF binding must set mode to one of {known}"))
     })?;
     let field_bboxes = match settings.get(FIELD_BBOXES) {
@@ -166,9 +166,9 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
 }
 
 /// The column that each field of `source` reads, when each record is one of `mode`.
-pub(super) fn word_columns(source: &Source, mode: PdfMode) -> Result<Vec<WordColumn>> {
+pub(super) fn pdf_columns(source: &Source, mode: PdfMode) -> Result<Vec<PdfColumn>> {
     let fields = source.projection.fields.iter();
-    let of_mode = || WORD_COLUMNS.iter().filter(|(_, column)| mode.has(*column));
+    let of_mode = || PDF_COLUMNS.iter().filter(|(_, column)| mode.has(*column));
     let columns = fields.map(|(name, field)| {
         let path = column(Adapter::Pdf, field);
         let known = of_mode().find(|(known, _)| *known == path);

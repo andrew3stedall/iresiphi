@@ -145,7 +145,8 @@ impl Case {
         let (missing, id): (&[&str], _) = match mode {
             "lines" => (&["word_id"], "line_id"),
             "blocks" => (&["word_id", "line_id"], "block_id"),
-            _ => (&[], "word_id"),
+            "words" => (&[], "word_id"),
+            other => panic!("{other} is no mode"),
         };
         let mut document: Json =
             serde_json::from_str(&self.recipe.canonical_json().unwrap()).unwrap();

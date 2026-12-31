@@ -12,7 +12,7 @@ use super::super::{
     budgets::limit,
     check_cancel, err,
     formats::Formats,
-    pdf_settings::{PdfMode, WordColumn, pdf_settings, word_columns},
+    pdf_settings::{PdfColumn, PdfMode, pdf_columns, pdf_settings},
 };
 use super::one_by_one::{After, OneByOne, Wrong};
 use super::pieces::{Failure, Progress};
@@ -48,7 +48,7 @@ pub(super) fn by_record(
     let mut records = OneByOne::new(takes.collect(), (file, 0), progress);
     let read = || -> Checked<bool> {
         let settings = pdf_settings(binding).map_err(boxed)?;
-        let columns = word_columns(source, settings.mode).map_err(boxed)?;
+        let columns = pdf_columns(source, settings.mode).map_err(boxed)?;
         let pdf = Pdf::new(Arc::new(bytes)).map_err(|error| boxed(unopened(error)))?;
         let inherited = contents::pages(&pdf).map_err(boxed)?;
         let mut fonts = Fonts::new(&pdf);
@@ -61,10 +61,10 @@ pub(super) fn by_record(
             let words = words::in_order(glyphs).map_err(on_page)?;
             records.page(index as u32);
             let is_one = |a: &Word, b: &Word| number(settings.mode, a) == number(settings.mode, b);
-            for words in words.chunk_by(is_one) {
-                records.number(number(settings.mode, &words[0]).into());
-                let bounds = words.iter().skip(1);
-                let bounds = bounds.fold(words[0].bounds, |all, word| all.union(word.bounds));
+            for record in words.chunk_by(is_one) {
+                records.number(number(settings.mode, &record[0]).into());
+                let others = record[1..].iter();
+                let bounds = others.fold(record[0].bounds, |all, word| all.union(word.bounds));
                 let region = Region {
                     page: index as u32 + 1,
                     edges: frame.edges(bounds, settings.units),
@@ -75,7 +75,7 @@ pub(super) fn by_record(
                 }
                 let longest = policy.limits.field_bytes;
                 records.record(After::Every, |at, take| {
-                    add(take, columns[at], words, region, longest)
+                    add(take, columns[at], record, region, longest)
                 })?;
                 if !records.needs_more() {
                     return Ok(false);
@@ -133,22 +133,22 @@ fn joined(words: &[Word], longest: usize) -> Result<Cow<'_, str>> {
 /// record is made of.
 fn add(
     take: &mut Take<'_>,
-    column: WordColumn,
+    column: PdfColumn,
     words: &[Word],
     region: Region,
     longest: usize,
 ) -> std::result::Result<(), Wrong> {
     let first = &words[0];
     let text = match column {
-        WordColumn::Page => region.page.to_string().into(),
-        WordColumn::Block => first.block.to_string().into(),
-        WordColumn::Line => first.line.to_string().into(),
-        WordColumn::Word => first.word.to_string().into(),
-        WordColumn::Text => joined(words, longest).map_err(|error| Wrong::Rest(boxed(error)))?,
-        WordColumn::Edge(edge) => region.edge_text(edge).into(),
+        PdfColumn::Page => region.page.to_string().into(),
+        PdfColumn::Block => first.block.to_string().into(),
+        PdfColumn::Line => first.line.to_string().into(),
+        PdfColumn::Word => first.word.to_string().into(),
+        PdfColumn::Text => joined(words, longest).map_err(|error| Wrong::Rest(boxed(error)))?,
+        PdfColumn::Edge(edge) => region.edge_text(edge).into(),
         // Nothing was recognized, so there is nothing to be sure of.
-        WordColumn::Confidence => return take.missing(None).map_err(Wrong::Value),
-        WordColumn::Origin => Cow::Borrowed(TextOrigin::Native.as_str()),
+        PdfColumn::Confidence => return take.missing(None).map_err(Wrong::Value),
+        PdfColumn::Origin => Cow::Borrowed(TextOrigin::Native.as_str()),
     };
     take.text(text.as_bytes(), Form::Text).map_err(Wrong::Value)
 }

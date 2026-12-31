@@ -490,7 +490,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         large.done(crew, records);
     }
 
-    /// Read the words of a PDF on this thread, one page after another.
+    /// Read the records of a PDF on this thread, one page after another.
     #[cfg(feature = "pdf")]
     fn pdf(&self, crew: &Crew<'a>, large: &Large<'a>) {
         let SourceReader { policy, cancel, .. } = *self.reader;
