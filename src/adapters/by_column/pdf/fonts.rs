@@ -1,6 +1,8 @@
 //! How tall the text of a font is. The library that draws a page gives the width of each
-//! glyph, but not the font that it is from. So the fonts of the file are read here too, and
+//! glyph, but not the font that it is from. So the fonts that a page can show are read here too, and
 //! the one is found that gives the same glyphs for the codes of a text.
+use super::super::super::check_cancel;
+use crate::model::Result;
 use hayro_font::{CharCode, Font, FontCache, FontGlyph, GlyphId, StandardFont};
 use hayro_interpret::font::{Glyph, PositionedGlyph};
 use hayro_interpret::{InterpreterCache, InterpreterSettings, RenderContent};
@@ -12,6 +14,7 @@ use hayro_syntax::object::{Array, Dict, Name, Rect, Stream};
 use hayro_syntax::page::Page;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 
 /// The fonts of a page, and those of the pages before it that are kept.
 pub(super) struct Fonts<'a> {
@@ -80,10 +83,15 @@ impl<'a> Fonts<'a> {
     }
 
     /// Get ready for the text of `page`, which can show no other fonts than `all`.
-    pub(super) fn start_page(&mut self, page: &Page<'a>, all: Vec<Dict<'a>>) {
+    pub(super) fn start_page(
+        &mut self,
+        page: &Page<'a>,
+        all: Vec<Dict<'a>>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let resources = page.resources();
         let (mut fonts, mut forms) = (Vec::new(), Vec::new());
-        self.add_named(&resources.fonts, &mut fonts);
+        self.add_named(&resources.fonts, &mut fonts, cancel)?;
         forms.push(resources.x_objects.clone());
         // A form can draw others, and itself.
         let mut seen = HashSet::new();
@@ -98,18 +106,29 @@ impl<'a> Fonts<'a> {
                     continue;
                 }
                 let own = dict.get::<Dict<'a>>(RESOURCES).unwrap_or_default();
-                self.add_named(&own.get::<Dict<'a>>(FONT).unwrap_or_default(), &mut fonts);
+                let named = own.get::<Dict<'a>>(FONT).unwrap_or_default();
+                self.add_named(&named, &mut fonts, cancel)?;
                 forms.push(own.get::<Dict<'a>>(XOBJECT).unwrap_or_default());
             }
         }
         self.of_page = Choice::of(fonts);
         (self.others, self.of_others) = (all, None);
+        Ok(())
     }
 
     /// Add the fonts that resources have under a name.
-    fn add_named(&self, named: &Dict<'a>, fonts: &mut Vec<Known<'a>>) {
-        let dicts = named.keys().filter_map(|name| named.get::<Dict<'a>>(name));
-        fonts.extend(dicts.filter_map(|dict| self.known(&dict)));
+    fn add_named(
+        &self,
+        named: &Dict<'a>,
+        fonts: &mut Vec<Known<'a>>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        for name in named.keys() {
+            check_cancel(cancel)?;
+            let dict = named.get::<Dict<'a>>(name);
+            fonts.extend(dict.and_then(|dict| self.known(&dict)));
+        }
+        Ok(())
     }
 
     /// The metrics of the one font that all `glyphs` are from. When several fonts fit, text

@@ -102,12 +102,14 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
 - For PDF files, `pdf.rs` reads each file once for all sources of the run that read it, and shares
   its pages out over the threads. `pdf/document.rs` opens a file and gives the words of a page, and
   `pdf/records.rs` makes the words, lines or blocks that one source reads of them. For that,
-  `pdf/containers.rs` checks a file before the library opens it, `pdf/contents.rs` that it has all
-  its pages, and `pdf/weigh.rs` how much a page takes before it is drawn. The last also unpacks the
-  content of the page. `pdf/unpacked.rs` unpacks streams for them with a limit. `pdf/frame.rs` says where a page shows its content and turns places into the
-  edges of a record, `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how
-  tall their text is, and `pdf/words.rs` puts them together into words, lines and blocks. All are
-  compiled only with the `pdf` feature.
+  `pdf/containers.rs` checks a file before the library opens it, and `pdf/contents.rs` that it has
+  all its pages. `pdf/weigh.rs` unpacks the content of a page and checks how much the page takes
+  before it is drawn, and `pdf/reach.rs` adds up the fonts, colors and functions that it can use.
+  All three unpack streams with `pdf/unpacked.rs`, which has a limit.
+  `pdf/frame.rs` says where a page shows its content and turns places into the edges of a record,
+  `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how tall their text is,
+  and `pdf/words.rs` puts them together into words, lines and blocks. All are compiled only with
+  the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 

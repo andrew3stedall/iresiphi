@@ -4,8 +4,9 @@ use super::super::super::check_cancel;
 use super::containers::{self, encrypted, has_room_for, not_a_pdf};
 use super::fonts::Fonts;
 use super::frame::Frame;
+use super::reach::Sizes;
 use super::unpacked::Room;
-use super::weigh::{self, Sizes};
+use super::weigh;
 use super::words::{self, Word};
 use super::{contents, glyphs};
 use crate::model::*;
@@ -25,6 +26,8 @@ pub(in super::super) mod counted {
 /// What one thread keeps of a document from page to page.
 pub(super) struct Kept<'a> {
     fonts: Fonts<'a>,
+    /// What all pages together took that were read with those.
+    taken: usize,
     sizes: Sizes,
 }
 
@@ -64,6 +67,7 @@ impl Document {
     pub(super) fn kept(&self) -> Kept<'_> {
         Kept {
             fonts: Fonts::new(),
+            taken: 0,
             sizes: Sizes::default(),
         }
     }
@@ -86,7 +90,12 @@ impl Document {
                 cancel,
             };
             let weighed = weigh::page(page, room, limits.pdf_tokens(), &mut kept.sizes)?;
-            kept.fonts.start_page(page, weighed.fonts);
+            // Each page is within the limit by itself, but the library keeps what is in all.
+            kept.taken = kept.taken.saturating_add(weighed.kept);
+            if kept.taken > room.most {
+                (kept.fonts, kept.taken) = (Fonts::new(), weighed.kept);
+            }
+            kept.fonts.start_page(page, weighed.fonts, cancel)?;
             let glyphs = glyphs::of_page(page, &weighed.content, &frame, &mut kept.fonts, cancel)?;
             Ok((frame, words::in_order(glyphs)?))
         };

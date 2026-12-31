@@ -18,6 +18,7 @@ const BYTES: &str = "RESOURCE_LIMIT: page 1: PDF stream bytes exceed limits.pdf_
 const TOKENS: &str = "RESOURCE_LIMIT: page 1: PDF text tokens exceed limits.pdf_tokens";
 const FORM: &str = "INVALID_PDF: page 1: a form on the page is damaged or cyclic";
 const CONTENT: &str = "INVALID_PDF: page 1: the content of the page cannot be decoded";
+const DAMAGED: &str = "INVALID_PDF: the tables of the PDF are damaged";
 const ENCRYPTED: &str = "UNSUPPORTED_OPERATION: the PDF is encrypted";
 const SECRET: &str = "Zanzibar";
 
@@ -432,6 +433,69 @@ fn the_tables_of_a_file_are_within_the_limit() {
 }
 
 #[test]
+fn a_table_counts_each_time_it_is_read() {
+    // Each end names the same table again, with one more of the spaces before it.
+    let named = |times: usize| {
+        let whole = page(&at(72, 72, "hello"));
+        let mut out = whole[..last_start(&whole)].to_vec();
+        let first = as_text(&whole).rfind("xref\n0").unwrap();
+        let blanks = out.len();
+        out.extend(as_bytes(&blank(times + 1)));
+        let rows = as_text(&vec![0; 9 * 200]);
+        let table = flate("/Type/XRef/W[1 4 4]/Size 9/Root 1 0 R/Index[0 200]", &rows);
+        out.extend(as_bytes(&format!("99 0 obj\n{table}\nendobj\n")));
+        let mut previous = first;
+        for time in 0..times {
+            let end = out.len();
+            let place = blanks + time;
+            out.extend(as_bytes(&format!(
+                "xref\n0 0\ntrailer\n<</Size 9/Root 1 0 R/XRefStm {place}/Prev {previous}>>\n"
+            )));
+            previous = end;
+        }
+        out.extend(as_bytes(&format!("startxref\n{previous}\n%%EOF")));
+        out
+    };
+    assert!(read_small(named(2)).is_ok());
+    assert_eq!(read_small(named(100)), wrong(TABLES));
+}
+
+#[test]
+fn what_is_not_closed_takes_no_time() {
+    let hello = |more: String| {
+        let end = format!("9 0 obj null endobj\n{more}\n");
+        let bytes = page(&at(72, 72, "hello"));
+        let at = as_text(&bytes).rfind("xref\n0").unwrap();
+        let (objects, table) = bytes.split_at(at);
+        let table = replaced(
+            table.to_vec(),
+            &at.to_string(),
+            &(at + end.len()).to_string(),
+        );
+        [objects, &as_bytes(&end), &table].concat()
+    };
+    for comment in [" obj%", " obj% trailer%", " 1% 2 0% "] {
+        let comment = format!("%{}", comment.repeat(100_000));
+        assert_eq!(read(hello(comment)), words(&["hello"]));
+    }
+    for open in [
+        "1 0 obj(",
+        "1 0 obj<</A(",
+        " <</A[(",
+        "trailer<</A[<</B(",
+        " obj<</A%\n",
+    ] {
+        let started = Instant::now();
+        let said = read(hello(open.repeat(100_000)));
+        assert!(
+            said == wrong(DAMAGED) || said == words(&["hello"]),
+            "{said:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(15), "{open}");
+    }
+}
+
+#[test]
 fn the_length_of_an_object_stream_is_an_object_of_its_own() {
     let number_in = |length: usize, body: &str| {
         let dict = format!("/Type/ObjStm/N 1/First 5/Length {length} 0 R");
@@ -459,7 +523,7 @@ fn the_length_of_an_object_stream_is_an_object_of_its_own() {
         chain.push((member, Place::Within(stream, 0)));
     }
     let said = read(with_table(hello_and(chain), "", 0)).unwrap_err();
-    assert_eq!(said, "INVALID_PDF: the tables of the PDF are damaged");
+    assert_eq!(said, DAMAGED);
 }
 
 #[test]
@@ -549,7 +613,7 @@ fn damage_in_a_form_is_said() {
 }
 
 #[test]
-fn functions_that_have_each_other_are_refused() {
+fn a_function_counts_each_time_it_is_part_of_another() {
     let next = |at: usize| {
         let both = format!("{0} 0 R {0} 0 R", 6 + at);
         format!("<</FunctionType 3/Domain[0 1]/Functions[{both}]/Bounds[.5]/Encode[0 1 0 1]>>")
@@ -567,6 +631,129 @@ fn functions_that_have_each_other_are_refused() {
     };
     assert_eq!(read(page(5)), words(&["hello"]));
     assert_eq!(read(page(30)), wrong(BYTES));
+}
+
+/// A page that says hello after `content`, with these entries in its resources.
+fn hello_after(content: &str, resources: &str, more: &[String]) -> Vec<u8> {
+    let content = format!("{content} {}", at(72, 72, "hello"));
+    let resources = format!("{resources}{}", helvetica());
+    drawing(stream("", &content), &resources, more)
+}
+
+/// A function that has its values in a stream of so many bytes.
+fn sampled(bits: usize, bytes: usize) -> String {
+    let size = bytes * 8 / bits;
+    let entries =
+        format!("/FunctionType 0/Domain[0 1]/Range[0 1]/BitsPerSample {bits}/Size[{size}]");
+    flate(&entries, &"\0".repeat(bytes))
+}
+
+#[test]
+fn data_that_takes_more_once_it_is_read_counts_as_that() {
+    let color = "/ColorSpace<</C[/Separation/A/DeviceGray 5 0 R]>>";
+    let page = |function| hello_after("/C cs", color, &[function]);
+    // Each value takes four bytes, also one of a single bit.
+    assert_eq!(read_small(page(sampled(8, ROOM / 8))), words(&["hello"]));
+    assert_eq!(read_small(page(sampled(1, ROOM / 8))), wrong(BYTES));
+    // As do the points of a mesh.
+    let mesh = |bytes: usize| {
+        let entries = "/ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 1/BitsPerComponent 1\
+                       /BitsPerFlag 2/Decode[0 1 0 1 0 1]";
+        let mesh = flate(entries, &"\0".repeat(bytes));
+        hello_after("/S sh", "/Shading<</S 5 0 R>>", &[mesh])
+    };
+    assert_eq!(read_small(mesh(16)), words(&["hello"]));
+    assert_eq!(read_small(mesh(ROOM / 64)), wrong(BYTES));
+}
+
+#[test]
+fn what_several_have_in_common_counts_as_often_as_it_is_unpacked() {
+    let each = |count: usize, one: &dyn Fn(usize) -> String| -> String {
+        (0..count).map(|at| format!("/C{at}{}", one(at))).collect()
+    };
+    let blanks = || flate("", &blank(ROOM / 8));
+    let palettes = |count| {
+        let all = each(count, &|at| format!("[/Indexed/DeviceGray {at} 5 0 R]"));
+        hello_after("", &format!("/ColorSpace<<{all}>>"), &[blanks()])
+    };
+    assert_eq!(read_small(palettes(2)), words(&["hello"]));
+    assert_eq!(read_small(palettes(20)), wrong(BYTES));
+    let texts = |count| {
+        let all = each(count, &|at| {
+            format!("<</Type/Font/Subtype/Type1/BaseFont/Courier/Q {at}/ToUnicode 5 0 R>>")
+        });
+        let resources = format!("/Font<<{HELVETICA}{all}>>");
+        let hello = stream("", &at(72, 72, "hello"));
+        drawing(hello, &resources, &[flate("", &blank(ROOM / 64))])
+    };
+    assert_eq!(read_small(texts(2)), words(&["hello"]));
+    assert_eq!(read_small(texts(20)), wrong(BYTES));
+    // The library reads the program of a font only once, whatever number of fonts has it.
+    let programs = |count| {
+        let all = each(count, &|at| {
+            format!("<</Type/Font/Subtype/TrueType/Q {at}/FontDescriptor<</FontFile2 5 0 R>>>>")
+        });
+        let resources = format!("/Font<<{HELVETICA}{all}>>");
+        drawing(stream("", &at(72, 72, "hello")), &resources, &[blanks()])
+    };
+    assert_eq!(read_small(programs(20)), words(&["hello"]));
+    // A function is read again for each part of another, and each time that a state is set.
+    let joined = |count: usize| {
+        let parts = "5 0 R ".repeat(count);
+        let bounds: String = (1..count).map(|at| format!("0.{at:02} ")).collect();
+        let encode = "0 1 ".repeat(count);
+        let joined = format!(
+            "<</FunctionType 3/Domain[0 1]/Functions[{parts}]/Bounds[{bounds}]/Encode[{encode}]>>"
+        );
+        let color = "/ColorSpace<</C[/Separation/A/DeviceGray 6 0 R]>>";
+        hello_after("/C cs", color, &[sampled(8, ROOM / 64), joined])
+    };
+    assert_eq!(read_small(joined(2)), words(&["hello"]));
+    assert_eq!(read_small(joined(30)), wrong(BYTES));
+    let states = |count: usize| {
+        let state = "/ExtGState<</G<</TR 5 0 R>>>>";
+        hello_after(&"q /G gs ".repeat(count), state, &[sampled(8, ROOM / 64)])
+    };
+    assert_eq!(read_small(states(2)), words(&["hello"]));
+    assert_eq!(read_small(states(30)), wrong(BYTES));
+}
+
+#[test]
+fn a_form_that_was_drawn_before_can_be_too_deep_later() {
+    let next = |form: usize| format!("/Resources<</XObject<</X {form} 0 R>>>>");
+    // Two chains of 20 forms: the first is by itself, and the other has it at its end.
+    let mut forms: Vec<_> = (0..19).map(|at| form(&next(6 + at), "/X Do")).collect();
+    forms.push(form("", ""));
+    forms.extend((0..19).map(|at| form(&next(26 + at), "/X Do")));
+    forms.push(form(&next(5), "/X Do"));
+    let both = "/XObject<</A 5 0 R/B 25 0 R>>";
+    assert_eq!(read(hello_after("/A Do", both, &forms)), words(&["hello"]));
+    assert_eq!(read(hello_after("/A Do /B Do", both, &forms)), wrong(FORM));
+    assert_eq!(read(hello_after("/B Do /A Do", both, &forms)), wrong(FORM));
+}
+
+#[test]
+fn many_large_pages_can_be_read_one_after_the_other() {
+    // Each takes more than half of the room, and nothing is wrong with any.
+    let hello = format!("/C cs {}", at(72, 72, "hello"));
+    let color = |page| format!("/C{page}[/Separation/A/DeviceGray {page} 0 R]");
+    let kids: String = (0..8)
+        .map(|page| format!("{} 0 R ", 4 + 2 * page))
+        .collect();
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        format!("<</Type/Pages/Kids[{kids}]/Count 8/MediaBox[0 0 612 792]>>"),
+        stream("", &hello),
+    ];
+    for page in 0..8 {
+        let colors = color(5 + 2 * page);
+        let resources = format!("/ColorSpace<<{colors}>>{}", helvetica());
+        objects.push(format!(
+            "<</Type/Page/Parent 2 0 R/Contents 3 0 R/Resources<<{resources}>>>>"
+        ));
+        objects.push(sampled(8, ROOM / 8));
+    }
+    assert_eq!(read_small(file(&objects)), words(&["hello"; 8]));
 }
 
 #[test]
@@ -668,6 +855,18 @@ fn an_encrypted_file_is_refused() {
     let error = Case::new(&encrypted("77 0 R")).error();
     assert!(error.remediation.unwrap().contains("without a password"));
     // None of these is encrypted.
+    let inside = "%PDF-1.4\n7 0 obj<</Type/Catalog>>endobj\n\
+                  trailer <</Size 9/Root 7 0 R/Encrypt 8 0 R>>\nstartxref\n9\n%%EOF";
+    let attached = drawing(
+        stream("", &at(72, 72, "hello")),
+        &helvetica(),
+        &[stream("/Type/EmbeddedFile", inside)],
+    );
+    assert_eq!(read(attached.clone()), words(&["hello"]));
+    // Also when the table of the file is lost.
+    let end = last_start(&attached);
+    let lost = [&attached[..end], b"startxref\n99999\n%%EOF"].concat();
+    assert_eq!(read(lost), words(&["hello"]));
     assert_eq!(read(encrypted("null")), words(&["hello"]));
     let shown = at(72, 72, "trailer <</Encrypt 1 0 R>>");
     assert_eq!(

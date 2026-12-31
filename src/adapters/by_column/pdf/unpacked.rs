@@ -205,7 +205,7 @@ impl Out<'_> {
     }
 }
 
-/// None when something is wrong, as with the others below. Neither a header nor a checksum is
+/// None when the data is damaged, as with the others below. Neither a header nor a checksum is
 /// needed, as readers of PDF do without them.
 fn inflate(data: &[u8], out: &mut Out<'_>) -> Result<Option<()>> {
     let has_header = matches!(data, [method, flags, _, ..]
@@ -354,7 +354,9 @@ fn from_ascii85(data: &[u8], out: &mut Out<'_>) -> Result<Option<()>> {
         let value = each.fold(0, |value, digit| value * 85 + u64::from(digit));
         u32::try_from(value).ok().map(u32::to_be_bytes)
     };
-    for byte in data.iter().copied().filter(|byte| !is_space(*byte)) {
+    // The end of the data is an end too.
+    let all = data.iter().copied().chain([b'~']);
+    for byte in all.filter(|byte| !is_space(*byte)) {
         match byte {
             b'!'..=b'u' => {
                 group[digits] = byte - b'!';
@@ -375,12 +377,6 @@ fn from_ascii85(data: &[u8], out: &mut Out<'_>) -> Result<Option<()>> {
             b'~' => return Ok(Some(())),
             _ => {}
         }
-    }
-    if digits > 0 {
-        let Some(bytes) = bytes(&group, digits).filter(|_| digits > 1) else {
-            return Ok(None);
-        };
-        out.put(&bytes[..digits - 1])?;
     }
     Ok(Some(()))
 }

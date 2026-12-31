@@ -9,9 +9,10 @@ use super::unpacked::{Room, is_space, measure, unpack, within};
 use super::{invalid, unsupported};
 use crate::model::*;
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Null, Object, ObjectIdentifier};
-use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
+use hayro_syntax::reader::{Readable, Reader, ReaderContext, ReaderExt, Skippable};
 use hayro_syntax::{Pdf, PdfData};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -22,17 +23,18 @@ const PER_MEMBER: usize = 32;
 
 /// Fail when the file is encrypted, or when it cannot be opened within the limits.
 pub(super) fn check(bytes: &[u8], limits: &Limits, cancel: &AtomicBool) -> Result<()> {
+    let chain = Chain::of(bytes, cancel)?;
     let found = Found::all(bytes, cancel)?;
-    if found.is_encrypted {
+    if chain.is_encrypted().unwrap_or_else(|| found.is_encrypted()) {
         return Err(encrypted());
     }
     let room = Room {
         most: limits.pdf_stream_bytes(),
         cancel,
     };
-    found.measure(room)?;
+    found.check_sizes(&chain, room)?;
     found.check_lengths(room)?;
-    count_pages(bytes, &found, limits.pdf_pages(), cancel)
+    count_pages(bytes, &chain, &found, limits.pdf_pages(), cancel)
 }
 
 pub(super) fn encrypted() -> Error {
@@ -55,6 +57,8 @@ pub(super) fn has_room_for(pages: usize, most: usize) -> Result<()> {
 /// A stream that the library unpacks to open the file, or could. What it has starts here and
 /// goes on to the end of the file, as how long it is can be said in an object of its own.
 struct Container<'a> {
+    /// Where its dictionary starts.
+    start: usize,
     dict: Dict<'a>,
     data: &'a [u8],
 }
@@ -109,6 +113,142 @@ impl Container<'_> {
     }
 }
 
+/// How much is still read to find the streams. What is not closed is read to the end of the file
+/// before that shows, and a small file can have very many of those.
+struct Effort<'c> {
+    left: usize,
+    cancel: &'c AtomicBool,
+}
+
+impl<'c> Effort<'c> {
+    /// Several times the size, as one part is read more than once, and enough for a small file.
+    fn for_file(bytes: &[u8], cancel: &'c AtomicBool) -> Self {
+        let left = bytes.len().saturating_mul(16).saturating_add(64 << 20);
+        Self { left, cancel }
+    }
+
+    /// Read what starts at `reader`, which stays there when it is damaged.
+    fn read<'a, T>(
+        &mut self,
+        reader: &mut Reader<'a>,
+        read: impl Fn(&mut Reader<'a>) -> Option<T>,
+    ) -> Result<Option<T>> {
+        check_cancel(self.cancel)?;
+        let start = reader.offset();
+        let found = read(reader);
+        let spent = match found {
+            Some(_) => reader.offset() - start,
+            None => {
+                reader.jump(start);
+                tried(reader.clone().tail().unwrap_or_default())
+            }
+        };
+        self.left = self.left.checked_sub(spent).ok_or_else(damaged)?;
+        Ok(found)
+    }
+}
+
+/// The last spaces and comments that were gone through. One long comment can have very many places
+/// in it that look like the start of something, and all of them lead to its end.
+#[derive(Default)]
+struct Comments(Range<usize>);
+
+impl Comments {
+    fn skip(&mut self, reader: &mut Reader<'_>) {
+        reader.skip_white_spaces();
+        if reader.peek_byte() == Some(b'%') {
+            let start = reader.offset();
+            if !self.0.contains(&start) {
+                reader.skip_white_spaces_and_comments();
+                self.0 = start..reader.offset();
+            }
+            reader.jump(self.0.end);
+        }
+    }
+
+    /// Read the start of an object as the library does. `reader` stays when there is none.
+    fn object_id(&mut self, reader: &mut Reader<'_>) -> Option<ObjectIdentifier> {
+        let mut after = reader.clone();
+        let number = after.read_without_context::<u32>()?;
+        self.skip(&mut after);
+        let generation = after.read_without_context::<i32>()?;
+        self.skip(&mut after);
+        after.forward_tag(b"obj")?;
+        *reader = after;
+        Some(ObjectIdentifier::new(number, generation))
+    }
+}
+
+/// How far the library goes into the damaged object at the start of `bytes`, before it sees that.
+/// It says nothing of that itself.
+fn tried(bytes: &[u8]) -> usize {
+    /// The library reads none that are deeper.
+    const DEEPEST: usize = 512;
+    // Whether each list or dictionary that is open is a list.
+    let mut open = Vec::new();
+    let mut at = 0;
+    while let Some(byte) = bytes.get(at) {
+        let rest = &bytes[at..];
+        let length = |is_part: &dyn Fn(u8) -> bool| {
+            1 + rest[1..].iter().take_while(|byte| is_part(**byte)).count()
+        };
+        at += match byte {
+            b'<' if rest.starts_with(b"<<") => {
+                open.push(false);
+                2
+            }
+            b'[' => {
+                open.push(true);
+                1
+            }
+            b'>' if rest.starts_with(b">>") => {
+                if open.pop() != Some(false) {
+                    return at;
+                }
+                2
+            }
+            b']' => {
+                open.pop_if(|is_list| *is_list);
+                1
+            }
+            b'(' => match text_length(rest) {
+                Some(length) => length,
+                None => return bytes.len(),
+            },
+            b'<' => {
+                let length = length(&|byte| byte.is_ascii_hexdigit() || is_space(byte));
+                if rest.get(length) != Some(&b'>') {
+                    return at + length;
+                }
+                length + 1
+            }
+            b'%' => length(&|byte| !matches!(byte, b'\r' | b'\n')),
+            _ => 1,
+        };
+        if open.is_empty() || open.len() > DEEPEST {
+            break;
+        }
+    }
+    at
+}
+
+/// How long the text in brackets at the start of `bytes` is. None when it has no end.
+fn text_length(bytes: &[u8]) -> Option<usize> {
+    let mut depth = 0;
+    let mut is_escaped = false;
+    for (at, byte) in bytes.iter().enumerate() {
+        match byte {
+            _ if is_escaped => is_escaped = false,
+            b'\\' => is_escaped = true,
+            b'(' => depth += 1,
+            b')' if depth == 1 => return Some(at + 1),
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// What there is in the file that matters for opening it.
 #[derive(Default)]
 struct Found<'a> {
@@ -117,23 +257,30 @@ struct Found<'a> {
     known: HashSet<usize>,
     /// The objects that are not in a stream.
     objects: HashSet<ObjectIdentifier>,
-    /// The catalogs that the ends of the file name, and the last that there is.
-    roots: Vec<Option<ObjectIdentifier>>,
+    /// What the ends of the file say, and the last catalog that there is.
+    ends: Vec<End>,
     catalog: Option<ObjectIdentifier>,
+}
+
+/// What a dictionary with a catalog says, which is the end of a file or of one that is in it.
+struct End {
+    root: Option<ObjectIdentifier>,
     is_encrypted: bool,
 }
 
 impl<'a> Found<'a> {
     fn all(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
         let mut found = Self::default();
-        found.by_place(bytes, cancel)?;
-        found.in_order(bytes, cancel)?;
+        let mut effort = Effort::for_file(bytes, cancel);
+        found.by_place(bytes, &mut effort)?;
+        found.in_order(bytes, &mut effort)?;
         Ok(found)
     }
 
     /// Find what a table can name the place of. That can be anywhere, also inside of a stream.
-    fn by_place(&mut self, bytes: &'a [u8], cancel: &AtomicBool) -> Result<()> {
+    fn by_place(&mut self, bytes: &'a [u8], effort: &mut Effort<'_>) -> Result<()> {
         let none = ReaderContext::dummy();
+        let (mut comments, mut last) = (Comments::default(), None);
         for (at, pair) in bytes.windows(2).enumerate() {
             let (tag, is_object) = match pair {
                 b"ob" => (&b"obj"[..], true),
@@ -143,7 +290,6 @@ impl<'a> Found<'a> {
             if !bytes[at..].starts_with(tag) {
                 continue;
             }
-            check_cancel(cancel)?;
             let follows_number = bytes[..at]
                 .last()
                 .is_some_and(|before| before.is_ascii_digit() || is_space(*before));
@@ -152,9 +298,12 @@ impl<'a> Found<'a> {
             }
             let mut reader = Reader::new(bytes);
             reader.jump(at + tag.len());
-            reader.skip_white_spaces_and_comments();
+            comments.skip(&mut reader);
             let start = reader.offset();
-            if let Some(dict) = reader.read_with_context::<Dict<'_>>(&none) {
+            if last.replace(start) == Some(start) || reader.peek_tag(b"<<").is_none() {
+                continue;
+            }
+            if let Some(dict) = effort.read(&mut reader, |reader| Dict::read(reader, &none))? {
                 self.add(dict, start, reader);
             }
         }
@@ -162,29 +311,35 @@ impl<'a> Found<'a> {
     }
 
     /// Go through the file as the library does when it makes the table again.
-    fn in_order(&mut self, bytes: &'a [u8], cancel: &AtomicBool) -> Result<()> {
+    fn in_order(&mut self, bytes: &'a [u8], effort: &mut Effort<'_>) -> Result<()> {
         let none = ReaderContext::dummy();
         let mut reader = Reader::new(bytes);
-        let mut last = None;
+        let (mut comments, mut last) = (Comments::default(), None);
         while let Some(byte) = reader.peek_byte() {
-            check_cancel(cancel)?;
+            check_cancel(effort.cancel)?;
             let start = reader.offset();
             if byte.is_ascii_digit()
-                && let Some(id) = reader.read_with_context::<ObjectIdentifier>(&none)
+                && let Some(id) = comments.object_id(&mut reader)
             {
                 let mut object = reader.clone();
                 object.skip_white_spaces_and_comments();
-                if object.skip::<Object<'_>>(false).is_some() {
+                let skipped = effort.read(&mut object, |object| Object::skip(object, false))?;
+                if skipped.is_some() {
                     self.objects.insert(id);
                     last = Some(id);
                 }
-            } else if let Some(dict) = reader.read_with_context::<Dict<'_>>(&none) {
+            } else if reader.peek_tag(b"<<").is_some()
+                && let Some(dict) = effort.read(&mut reader, |reader| Dict::read(reader, &none))?
+            {
                 let kind = dict.get::<Name<'_>>(b"Type");
                 if kind.as_deref() == Some(b"Catalog") {
                     self.catalog = last;
                 }
                 if dict.contains_key(b"Root") {
-                    self.roots.push(dict.get_ref(b"Root").map(Into::into));
+                    self.ends.push(End {
+                        root: dict.get_ref(b"Root").map(Into::into),
+                        is_encrypted: is_encrypted(&dict),
+                    });
                 }
                 self.add(dict, start, reader.clone());
             } else {
@@ -210,32 +365,49 @@ impl<'a> Found<'a> {
             let line = data.strip_prefix(b"\r\n").or(data.strip_prefix(b"\n"));
             line.or(data.strip_prefix(b"\r"))
         });
-        let container = data.map(|data| Container {
-            dict: dict.clone(),
-            data,
-        });
-        let is_table = container.as_ref().is_some_and(Container::is_table);
-        if (is_table || dict.contains_key(b"Root")) && dict.contains_key(b"Encrypt") {
-            self.is_encrypted |= dict.get::<Null>(b"Encrypt").is_none();
-        }
+        let container = data.map(|data| Container { start, dict, data });
         if let Some(container) = container
-            && (is_table || container.has_objects())
+            && (container.is_table() || container.has_objects())
             && self.known.insert(start)
         {
             self.containers.push(container);
         }
     }
 
+    /// Whether a file is encrypted that has no table where it says. The last end is that of the
+    /// file, or of one that is attached to it. An encrypted one that is attached comes before
+    /// the end of a file that is not.
+    fn is_encrypted(&self) -> bool {
+        for end in self.ends.iter().rev() {
+            if end.is_encrypted {
+                return true;
+            }
+            if end.root.is_some_and(|root| self.objects.contains(&root)) {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Fail when all streams that can be unpacked to open the file have more than there is room.
-    fn measure(&self, room: Room<'_>) -> Result<()> {
+    fn check_sizes(&self, chain: &Chain<'_>, room: Room<'_>) -> Result<()> {
+        let mut again = chain.again();
+        let rows = again.values().map(|(_, rows)| *rows);
+        let rows = rows.fold(0, usize::saturating_add);
         let mut left = room.most;
+        let mut take = |bytes: usize| {
+            within(bytes <= left)?;
+            left -= bytes;
+            Ok(left)
+        };
+        let mut most = take(rows.saturating_mul(PER_ROW))?;
         for container in &self.containers {
             if !is_plain(&container.dict) {
                 return Err(damaged());
             }
-            let takes = container.takes(Room { most: left, ..room })?;
-            within(takes <= left)?;
-            left -= takes;
+            let takes = container.takes(Room { most, ..room })?;
+            let (times, _) = again.remove(&container.start).unwrap_or_default();
+            most = take(takes.saturating_mul(times + 1))?;
         }
         Ok(())
     }
@@ -278,6 +450,10 @@ impl<'a> Found<'a> {
     }
 }
 
+fn is_encrypted(dict: &Dict<'_>) -> bool {
+    dict.contains_key(b"Encrypt") && dict.get::<Null>(b"Encrypt").is_none()
+}
+
 /// Whether the filters of a stream are named in its own dictionary. Another object could name
 /// others than are measured here.
 fn is_plain(dict: &Dict<'_>) -> bool {
@@ -292,35 +468,45 @@ fn is_plain(dict: &Dict<'_>) -> bool {
         })
 }
 
-/// The numbers of the objects that a copy of the file gets, which no file has itself.
+/// The numbers of the objects that a copy of the file gets, which no file has itself: a catalog,
+/// its empty list of pages, and one that says whether the table of the copy is in use.
 const EMPTY: u32 = u32::MAX - 8;
+const LIST: u32 = EMPTY + 1;
+const IN_TABLE: u32 = EMPTY + 2;
 
 /// Fail when the document has more pages than `most`. The library gives no way to count them
 /// without all being made. So it opens a copy that has one more end, whose list of pages is
 /// empty, and that still has all other objects.
-fn count_pages(bytes: &[u8], found: &Found<'_>, most: usize, cancel: &AtomicBool) -> Result<()> {
-    if let Some(newest) = Newest::of(bytes) {
-        let pdf = without_pages(bytes, newest.place)?;
+fn count_pages(
+    bytes: &[u8],
+    chain: &Chain<'_>,
+    found: &Found<'_>,
+    most: usize,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if let Some(newest) = chain.sections.first() {
+        let pdf = without_pages(bytes, chain.place)?;
         // The last is only found when the table is as it was, and not made again.
         let has_table = pdf
             .xref()
-            .get::<Object<'_>>(ObjectIdentifier::new(EMPTY + 2, 0));
+            .get::<Object<'_>>(ObjectIdentifier::new(IN_TABLE, 0));
         if has_table.is_some()
-            && let Some(root) = newest.root
+            && let Some(root) = newest.dict.get_ref(b"Root").map(Into::into)
             && lists_pages(&pdf, root)
         {
             return count(&pdf, root, most, cancel);
         }
     }
     let pdf = without_pages(bytes, i32::MAX)?;
-    let listed = found.roots.iter().rfind(|root| match root {
+    let mut roots = found.ends.iter().map(|end| end.root);
+    let listed = roots.rfind(|root| match root {
         Some(root) => pdf
             .xref()
             .get::<Dict<'_>>(*root)
             .is_some_and(|root| root.contains_key(b"Pages")),
         None => false,
     });
-    let root = listed.copied().flatten().or(found.catalog);
+    let root = listed.flatten().or(found.catalog);
     count(&pdf, root.ok_or_else(not_a_pdf)?, most, cancel)
 }
 
@@ -339,8 +525,11 @@ fn count(pdf: &Pdf, root: ObjectIdentifier, most: usize, cancel: &AtomicBool) ->
                 Kid::Pages => lists += 1,
             }
             has_room_for(pages, most)?;
-            // Lists that are in each other are no pages, but take as long.
-            has_room_for(lists / 4, most.max(1024))
+            // No document needs so many, and lists that share others can take forever.
+            match lists <= most.saturating_mul(4).max(1024) {
+                true => Ok(()),
+                false => Err(damaged()),
+            }
         })
     };
     if walk()?.is_none() {
@@ -361,10 +550,9 @@ fn without_pages(bytes: &[u8], place: i32) -> Result<Pdf> {
     let mut copy = Vec::with_capacity(bytes.len() + 512);
     copy.extend_from_slice(bytes);
     let mut starts = Vec::new();
-    let list = EMPTY + 1;
     for (number, object) in [
-        (EMPTY, format!("<</Type/Catalog/Pages {list} 0 R>>")),
-        (list, "<</Type/Pages/Kids[]>>".to_owned()),
+        (EMPTY, format!("<</Type/Catalog/Pages {LIST} 0 R>>")),
+        (LIST, "<</Type/Pages/Kids[]>>".to_owned()),
     ] {
         copy.push(b'\n');
         starts.push(copy.len());
@@ -373,61 +561,126 @@ fn without_pages(bytes: &[u8], place: i32) -> Result<Pdf> {
     // Only a table can find this one, as it does not start after a space.
     copy.extend(b"\nx");
     starts.push(copy.len());
-    copy.extend(format!("{} 0 obj true endobj\n", EMPTY + 2).bytes());
+    copy.extend(format!("{IN_TABLE} 0 obj true endobj\n").bytes());
     let table = copy.len();
     copy.extend(format!("xref\n{EMPTY} {}\n", starts.len()).bytes());
     for start in starts {
         copy.extend(format!("{start:010} 00000 n \n").bytes());
     }
-    let first = format!("trailer<</Size 9/Root {EMPTY} 0 R/Prev {place}>> ");
+    let first = format!("trailer<</Size 1/Root {EMPTY} 0 R/Prev {place}>> ");
     let second = format!("trailer <</Root {EMPTY} 0 R>>");
     let end = format!("{first}\n{second}\nstartxref\n{table}\n%%EOF");
     copy.extend(end.bytes());
     Pdf::new(PdfData::from(Arc::new(copy))).map_err(|_| not_a_pdf())
 }
 
-/// What the last end of a file says.
-struct Newest {
-    /// Where its table is.
+/// The tables that the last end of the file leads to, in the order in which the library reads them.
+#[derive(Default)]
+struct Chain<'a> {
+    /// Where the first is said to be.
     place: i32,
-    root: Option<ObjectIdentifier>,
+    sections: Vec<Section<'a>>,
 }
 
-impl Newest {
-    fn of(bytes: &[u8]) -> Option<Self> {
+/// One table, with the dictionary that comes with it.
+struct Section<'a> {
+    /// Where it starts, or the dictionary of a table that is a stream.
+    start: usize,
+    /// How many objects it lists, when it is text.
+    rows: usize,
+    dict: Dict<'a>,
+}
+
+impl<'a> Chain<'a> {
+    /// The library follows no more than these.
+    const LONGEST: usize = 256;
+
+    fn of(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
         const START: &[u8] = b"startxref";
-        let at = bytes.windows(START.len()).rposition(|part| part == START)?;
-        let none = ReaderContext::dummy();
+        let mut chain = Self::default();
+        let Some(at) = bytes.windows(START.len()).rposition(|part| part == START) else {
+            return Ok(chain);
+        };
         let mut reader = Reader::new(bytes);
         reader.jump(at + START.len());
         reader.skip_white_spaces_and_comments();
-        let place = reader.read_without_context::<i32>()?;
+        let Some(place) = reader.read_without_context::<i32>() else {
+            return Ok(chain);
+        };
+        chain.place = place;
+        let (mut left, mut seen) = (vec![place], HashSet::new());
+        while let Some(place) = left.pop() {
+            check_cancel(cancel)?;
+            if seen.len() >= Self::LONGEST || !seen.insert(place) {
+                continue;
+            }
+            let Some(section) = Section::at(bytes, place) else {
+                // Without the first there is no chain.
+                if chain.sections.is_empty() {
+                    break;
+                }
+                continue;
+            };
+            for key in [&b"XRefStm"[..], b"Prev"] {
+                left.extend(section.dict.get::<i32>(key));
+            }
+            chain.sections.push(section);
+        }
+        Ok(chain)
+    }
+
+    /// None when there is no table where the file says.
+    fn is_encrypted(&self) -> Option<bool> {
+        let mut sections = self.sections.iter().peekable();
+        sections.peek()?;
+        Some(sections.any(|section| is_encrypted(&section.dict)))
+    }
+
+    /// The sections that are read more than once, as several places before one lead to it: how
+    /// many more times each is, and the rows of text in all of those.
+    fn again(&self) -> HashMap<usize, (usize, usize)> {
+        let (mut seen, mut again) = (HashSet::new(), HashMap::new());
+        for section in &self.sections {
+            if !seen.insert(section.start) {
+                let (times, rows) = again.entry(section.start).or_insert((0, 0));
+                *times += 1;
+                *rows += section.rows;
+            }
+        }
+        again
+    }
+}
+
+impl<'a> Section<'a> {
+    fn at(bytes: &'a [u8], place: i32) -> Option<Self> {
+        let none = ReaderContext::dummy();
+        let mut reader = Reader::new(bytes);
         reader.jump(usize::try_from(place).ok()?);
         reader.skip_white_spaces_and_comments();
+        let mut start = reader.offset();
+        let mut rows = 0;
         if reader
             .read_with_context::<ObjectIdentifier>(&none)
             .is_some()
         {
             reader.skip_white_spaces_and_comments();
+            start = reader.offset();
         } else {
             reader.forward_tag(b"xref")?;
             reader.skip_white_spaces();
             while reader.read_without_context::<u32>().is_some() {
                 reader.skip_white_spaces();
-                let rows = reader.read_without_context::<u32>()?;
+                let part = reader.read_without_context::<u32>()? as usize;
                 reader.skip_white_spaces();
                 // Each row has 20 bytes.
-                reader.skip_bytes(20 * rows as usize)?;
+                reader.skip_bytes(20 * part)?;
                 reader.skip_white_spaces();
+                rows += part.max(1);
             }
             reader.forward_tag(b"trailer")?;
             reader.skip_white_spaces();
         }
-        let dict = reader.read_with_context::<Dict<'_>>(&none);
-        let root = dict.and_then(|dict| dict.get_ref(b"Root"));
-        Some(Self {
-            place,
-            root: root.map(Into::into),
-        })
+        let dict = reader.read_with_context::<Dict<'_>>(&none)?;
+        Some(Self { start, rows, dict })
     }
 }
