@@ -145,7 +145,7 @@ A file without any table fails with `INVALID_PDF`, and one where no table has th
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `vertical_strategy`, `horizontal_strategy` | `"lines"` | `"lines"` takes drawn lines, thin rectangles and the sides of colored areas. `"lines_strict"` leaves out the sides of colored areas, for a table whose shading does not follow its cells |
+| `vertical_strategy`, `horizontal_strategy` | `"lines"` | `"lines"` takes drawn lines, thin rectangles and the sides of colored areas. `"lines_strict"` leaves out the sides of colored areas, for a table whose shading does not follow its cells. Where lines are drawn through most of the table, the shading beside them divides nothing, so a merged cell can be on striped rows |
 | `snap_tolerance` | 3 | Lines beside each other that are at most so far apart are one line |
 | `join_tolerance` | 3 | Lines with at most such a gap between them go on with each other |
 | `intersection_tolerance` | 3 | A line that ends at most so far from another one meets it |
@@ -153,7 +153,7 @@ A file without any table fails with `INVALID_PDF`, and one where no table has th
 
 The tolerances are always in points, from 0 to 100. Like the edges of a box, they are whole numbers or decimals written as text, such as `"2.5"`. Python takes a `Decimal` too. A `float` is refused.
 
-White and dashed lines count. Lines that are transparent, clipped off or beside the page do not, and neither do lines in patterns. Where at least two lines across a table end at the same place without a line there, as on many invoices, the table is closed at that place. A table with rounded corners that are larger than the tolerances can stay open: raise `intersection_tolerance`.
+White and dashed lines count. Lines that are transparent, clipped off or beside the page do not, and neither do lines in patterns. Where at least two lines across a table end at the same place without a line there, as on many invoices, the table is closed at that place. One line is enough where there is text beside it. A table with rounded corners that are larger than the tolerances can stay open: raise `intersection_tolerance`.
 
 ## Several files
 

@@ -249,6 +249,23 @@ fn a_table_without_outer_lines_is_closed() {
 }
 
 #[test]
+fn a_last_row_with_text_beside_one_line_is_not_lost() {
+    // Two cells of the last row are merged, so only one line reaches its end.
+    let levels: String = DOWNS[1..3]
+        .iter()
+        .map(|down| level(*down, 50.0, 350.0))
+        .collect();
+    let uprights = upright(150.0, 100.0, 140.0) + &upright(250.0, 100.0, 160.0);
+    let case = Tables::new(&page(&(levels.clone() + &uprights + &content())), &ALL);
+    assert_eq!(case.rows()[1], ["Washer 10", "-", "3.00"]);
+    // A line that goes on where nothing is written makes no row.
+    let uprights = upright(150.0, 100.0, 160.0) + &upright(250.0, 100.0, 200.0);
+    let whole = levels + &level(100.0, 50.0, 350.0) + &level(160.0, 50.0, 350.0) + &uprights;
+    let case = Tables::new(&page(&(whole + &content())), &ALL);
+    assert_eq!(case.rows(), expected());
+}
+
+#[test]
 fn each_tolerance_counts_up_to_what_it_says() {
     let case = |lines: String| Tables::new(&page(&(lines + &content())), &ALL);
     let levels =
@@ -337,6 +354,22 @@ fn merged_headings_and_cells_follow_the_rules() {
     // A missing value of a field that needs one is said, and not filled in.
     let needed = case().typed(&[("Order", "string", false)]);
     assert_eq!(needed.error().code, "NULL_REQUIRED");
+}
+
+#[test]
+fn a_merged_cell_on_striped_rows_is_whole() {
+    let stripe = |down: i32| format!("0.9 g 50 {} 300 20 re f 0 g ", 792 - down - 20);
+    let bytes = page(&(stripe(140) + &stripe(180) + &merged_content()));
+    let case = Tables::new(&bytes, &["Order", "Price / Total"])
+        .setting("header_rows", json!(2))
+        .setting("repeated_columns", json!(["Order"]));
+    let rows = said(&[&["A1", "10.00"], &["A1", "5.00"], &["Subtotal A1", "15.00"]]);
+    assert_eq!(case.rows(), rows);
+    // Only stripes divide these rows, also where a part of one has a line above a total.
+    let uprights: String = XS.iter().map(|x| upright(*x, 100.0, 160.0)).collect();
+    let above_total = level(140.0, 250.0, 350.0);
+    let bytes = page(&(stripe(100) + &stripe(140) + &uprights + &above_total + &content()));
+    assert_eq!(Tables::new(&bytes, &ALL).rows(), expected());
 }
 
 #[test]

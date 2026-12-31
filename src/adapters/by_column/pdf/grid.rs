@@ -61,12 +61,27 @@ impl Work<'_> {
 }
 
 /// The grids that `rules` make, from the top of the page down, and each row of them from the left.
-pub(super) fn grids(rules: Vec<Rule>, exact: Exactness, work: &mut Work<'_>) -> Result<Vec<Grid>> {
+/// `words` are the middles of the words on the page, from the top down.
+pub(super) fn grids(
+    rules: Vec<Rule>,
+    words: &[(i64, i64)],
+    exact: Exactness,
+    work: &mut Work<'_>,
+) -> Result<Vec<Grid>> {
     let rules = joined(rules, exact);
     let mut grids = Vec::new();
-    for mut own in components(&rules, exact, work)? {
-        close_sides(&mut own, exact);
-        grids.extend(Grid::of(&own, exact, work)?);
+    for own in components(&rules, exact, work)? {
+        let whole = own.len();
+        let own = without_stripes(own);
+        // Without them, what is left can be several tables.
+        let sets = match own.len() < whole {
+            true => components(&own, exact, work)?,
+            false => vec![own],
+        };
+        for mut own in sets {
+            close_sides(&mut own, words, exact);
+            grids.extend(Grid::of(&own, exact, work)?);
+        }
     }
     grids.sort_by_key(Grid::bounds_from_top);
     Ok(grids)
@@ -91,12 +106,22 @@ fn joined(mut rules: Vec<Rule>, exact: Exactness) -> Vec<Rule> {
             .for_each(|rule| rule.place = place);
         from = to;
     }
-    rules.sort_unstable();
+    rules.sort_unstable_by_key(|rule| {
+        let Rule {
+            is_level,
+            place,
+            from,
+            to,
+            is_side,
+        } = *rule;
+        (is_level, place, is_side, from, to)
+    });
     let mut whole: Vec<Rule> = Vec::new();
     for rule in rules {
         match whole.last_mut() {
             Some(last)
-                if (last.is_level, last.place) == (rule.is_level, rule.place)
+                if (last.is_level, last.place, last.is_side)
+                    == (rule.is_level, rule.place, rule.is_side)
                     && rule.from - last.to <= exact.join =>
             {
                 last.to = last.to.max(rule.to);
@@ -106,6 +131,27 @@ fn joined(mut rules: Vec<Rule>, exact: Exactness) -> Vec<Rule> {
     }
     whole.retain(|rule| rule.to - rule.from >= exact.min_length);
     whole
+}
+
+/// The `rules` of a table without the sides of colored areas at places where lines are drawn
+/// through most of the table. There the lines say what is divided, and a merged cell on striped
+/// rows is not. Where only a part has a line, such as one above a total, the sides count.
+fn without_stripes(mut rules: Vec<Rule>) -> Vec<Rule> {
+    let mut drawn: BTreeMap<(bool, i64), i64> = BTreeMap::new();
+    let mut extents = [(i64::MAX, i64::MIN); 2];
+    for rule in &rules {
+        let extent = &mut extents[usize::from(rule.is_level)];
+        *extent = (extent.0.min(rule.from), extent.1.max(rule.to));
+        if !rule.is_side {
+            *drawn.entry((rule.is_level, rule.place)).or_default() += rule.to - rule.from;
+        }
+    }
+    rules.retain(|rule| {
+        let (from, to) = extents[usize::from(rule.is_level)];
+        let length = drawn.get(&(rule.is_level, rule.place));
+        !rule.is_side || length.is_none_or(|length| length * 2 <= to - from)
+    });
+    rules
 }
 
 /// The rules that are connected by crossings, each set by itself.
@@ -168,9 +214,27 @@ fn root(roots: &mut [usize], mut at: usize) -> usize {
 }
 
 /// Close the sides that a table leaves open, as many invoices do: where two or more lines go
-/// beyond the outermost one across them, and end at the same place.
-fn close_sides(rules: &mut Vec<Rule>, exact: Exactness) {
+/// beyond the outermost one across them, and end at the same place. One line is enough where there
+/// is text beside it, which would be left out otherwise.
+fn close_sides(rules: &mut Vec<Rule>, words: &[(i64, i64)], exact: Exactness) {
     let beyond = exact.min_length.max(exact.snap);
+    let extent = |is_level: bool| {
+        let own = || rules.iter().filter(|rule| rule.is_level == is_level);
+        let from = own().map(|rule| rule.from).min().unwrap_or(0);
+        (from, own().map(|rule| rule.to).max().unwrap_or(0))
+    };
+    let (across, down) = (extent(true), extent(false));
+    // Whether there is a word between two places in one direction, within the table in the other.
+    let has_text = |is_level: bool, from: i64, to: i64| {
+        let (xs, ys) = if is_level {
+            (across, (from, to))
+        } else {
+            ((from, to), down)
+        };
+        let near = &words[words.partition_point(|(_, y)| *y < ys.0)..];
+        let mut near = near.iter().take_while(|(_, y)| *y < ys.1);
+        near.any(|(x, _)| (xs.0..xs.1).contains(x))
+    };
     // The first and the last place of the lines in one direction, with where those across from
     // them all end beyond that.
     let ends = |is_level: bool| {
@@ -183,8 +247,9 @@ fn close_sides(rules: &mut Vec<Rule>, exact: Exactness) {
         let to = across().map(|rule| rule.to).max().unwrap_or(last);
         let starts = across().filter(|rule| rule.from - from <= exact.snap);
         let stops = across().filter(|rule| to - rule.to <= exact.snap);
-        let opens = first - from > beyond && starts.count() > 1;
-        let stays_open = to - last > beyond && stops.count() > 1;
+        let opens =
+            first - from > beyond && (starts.count() > 1 || has_text(is_level, from, first));
+        let stays_open = to - last > beyond && (stops.count() > 1 || has_text(is_level, last, to));
         (
             (if opens { from } else { first }, opens),
             (if stays_open { to } else { last }, stays_open),
@@ -466,7 +531,7 @@ mod tests {
             done: 0,
             cancel: &never,
         };
-        grids(rules.to_vec(), EXACT, &mut work).unwrap()
+        grids(rules.to_vec(), &[], EXACT, &mut work).unwrap()
     }
 
     #[test]

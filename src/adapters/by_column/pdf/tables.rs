@@ -126,7 +126,6 @@ pub(super) fn of_page(
         done: 0,
         cancel,
     };
-    let grids = grids(rules, exact, &mut work)?;
     // From the top, so that each table looks only at those at its height.
     let words = (0..).zip(&seen.words).map(|(at, word)| (box_of(word), at));
     let words = words.filter(|(bounds, _)| area.has(*bounds));
@@ -134,6 +133,8 @@ pub(super) fn of_page(
         .map(|(bounds, at)| (middle(bounds), bounds, at))
         .collect();
     words.sort_unstable_by_key(|((x, y), _, at)| (*y, *x, *at));
+    let middles: Vec<_> = words.iter().map(|(middle, ..)| *middle).collect();
+    let grids = grids(rules, &middles, exact, &mut work)?;
     let mut looks = Work {
         most: limits.pdf_tokens().saturating_mul(LOOKS),
         done: 0,
