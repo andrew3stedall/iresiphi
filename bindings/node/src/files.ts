@@ -314,7 +314,9 @@ export type LabelRule = {
   direction?: LabelDirection;
   /** The nearest and the furthest place of the value from the label, and from where to where across that, in `units`. */
   box?: Box;
-  /** The most lines that the value has. 1 when left out. */
+  /** A fixed rectangle on the first page of the document, in binding units. */
+  area?: Box;
+  /** The most lines the value has. Defaults to all lines for an area and 1 for a label. */
   lines?: number;
   /** The text before which the value ends. */
   stopAt?: string;
@@ -390,7 +392,7 @@ export function pdf(path: Files, options: PdfOptions): Binding {
 /** The rules of labels with the names that a binding has for their parts. */
 const rules = (labels: Labels) => Object.fromEntries(Object.entries(labels).map(([name, rule]) => {
   if (rule === null || typeof rule !== 'object') return [name, rule];
-  const {stopAt, valueRegex, ...others} = checked(rule, ['direction', 'text', 'regex', 'box', 'lines', 'stopAt', 'valueRegex', 'take']);
+  const {stopAt, valueRegex, ...others} = checked(rule, ['direction', 'text', 'regex', 'box', 'area', 'lines', 'stopAt', 'valueRegex', 'take']);
   const all = Object.entries({...others, stop_at: stopAt, value_regex: valueRegex});
   return [name, Object.fromEntries(all.filter(([, value]) => value !== undefined))];
 }));

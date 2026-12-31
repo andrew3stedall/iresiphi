@@ -186,11 +186,11 @@ function refusal(e) {
   return e;
 }
 /** What a file holds, before there is a recipe for it. */
-async function inspect(file, {key = [], policy} = {}) {
+async function inspect(file, {key = [], policy, layout = false} = {}) {
   const names = typeof key === 'string' ? [key] : [...key];
   const {text, contents} = Bound.file(file), p = policyText(policy);
   let found;
-  try { found = await native.inspectFile(text, names, p, contents); } catch (e) { throw refusal(e); }
+  try { found = await native.inspectFile(text, names, p, contents, layout); } catch (e) { throw refusal(e); }
   return unwrap(found);
 }
 class Pipeline {

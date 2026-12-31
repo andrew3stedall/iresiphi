@@ -61,6 +61,39 @@ With `mode="document"`, the report also has `labels`: texts that can be [labels]
 
 Images are found without being unpacked, so one that is damaged counts too. Any image that is at least partly on the page counts, also a small logo, one that is covered, and one that a clipping path cuts off. Images in patterns, masks and the letters of a font do not count, and neither do drawings that are made of lines.
 
+### View bounding boxes
+
+Ask for `layout=True` to see geometry on every selected page. The viewer reconstructs the page from detected
+words and lets you toggle box layers, click a box, or draw a rectangle and copy its coordinates.
+
+```python
+from pathlib import Path
+
+import iresiphi as rsp
+from iresiphi.pdf_layout import html
+
+found = rsp.inspect(
+    rsp.pdf("invoice.pdf", mode="document", ocr="never"),
+    policy=rsp.policy(diagnostic_values=True),
+    layout=True,
+)
+Path("invoice-layout.html").write_text(html(found), encoding="utf-8")
+```
+
+Open `invoice-layout.html` in a browser. The viewer runs offline. Omit `diagnostic_values=True`
+to see the boxes without the word text. In document mode, it also shows proposed labels and
+the label, search area and extracted line boxes for fields you configure. In table mode,
+it shows detected tables and their cells, including merged and empty cells. Native word,
+line and block boxes show the whole selected page, even outside any extraction crop. If a
+document is refused, the report notes the reason and still shows text and anchored label boxes
+on later pages. Fixed areas depend on knowing where each document starts.
+
+The data is in `found["layout"]`, with `units` and a list of `pages`. Each page has its file and
+page numbers, dimensions in points and a list of `boxes`. A box has a `kind` and `bbox`
+in the binding's units, ordered left, top, right, bottom. TypeScript returns the same data
+with `await inspect(binding, {layout: true})`. Layout reports are bounded by `limits.retained_bytes`.
+Select a representative file or use `pages` when working with many pages.
+
 ## Tables
 
 With `mode="table"`, each row of a table is a record, and a field reads a column by its name. This table has lines around its cells:
@@ -270,12 +303,34 @@ Beside its labels, a document has `file`, `page` and `last_page`, all `int64`. T
 | `text` | How the page writes the label, or a list of several ways, when that is not the name in the recipe |
 | `regex` | A pattern for the label, in place of `text` |
 | `box` | The place of the value: how far from the label it starts and ends, and from where to where it is across that, in `units`. With the value to the right, `[0, 400, -2, 14]` goes from the right edge of the label to 400 points from there, and from 2 points above the top of the label to 14 below it. A value below is measured from the bottom and the left edge |
-| `lines` | The most lines that the value has, 1 by default. They are separated by a newline |
+| `area` | A fixed rectangle for a field with no printed label |
+| `lines` | The most lines that the value has. The default is 1 for an anchored label and all lines for an `area`. Lines are separated by a newline |
 | `stop_at` (`stopAt` in TypeScript) | The text before which the value ends |
 | `value_regex` (`valueRegex`) | A pattern that picks the value of the text that is there: its group, or all that it matches without one. It also looks behind wide gaps |
 | `take` | Which one counts when the label is there several times: `"only"`, which is the default and wants all to say the same, `"first"` or `"last"` |
 
 `pages`, `crop`, `within_bbox` and `outside_bbox` say what is read of the file, as for [tables](#which-tables-are-read).
+
+### Read an address with no heading
+
+Draw a rectangle around the address in the [layout viewer](#view-bounding-boxes)
+and paste the coordinates into the binding. For a field declared as `rsp.text("Buyer")`:
+
+```python
+rsp.pdf(
+    "invoice.pdf", mode="document", ocr="never",
+    labels={"Buyer": {"area": ["40.00", "90.00", "300.00", "160.00"]}},
+)
+```
+
+An `area` takes the words whose centers fall inside the rectangle on the first selected page of
+each document. With `starts_at`, that is the page where each new document starts. Without it,
+each file is one document. The same setting works for labels repeated onto table rows.
+An empty area is a missing value. Evidence identifies each extracted line on the page.
+
+The rectangle is relative to the visible page's top left, in the binding's units. Use `lines`
+to cap the capture, `stop_at` to stop at following text, or `value_regex` to select part of the text.
+`text`, `regex`, `direction`, `box` and `take` apply to anchored labels.
 
 ### Several documents in one file
 
@@ -326,7 +381,9 @@ These fail with `INVALID_PDF`, and the message names the page and the label:
 - another label seems to start in the value, and it is not clear where. Set `stop_at`
 - `value_regex` matches more than once
 
-A place where the label is followed by a colon or a wide gap counts more than one in a sentence, such as `Total due within 30 days`. The manifest counts for each label in `labels`: the places that were `found`, the documents where it is `missing`, the places `without_value`, those in sentences that were `passed_over`, and the `more_lines` below a value that were not read.
+A place where the label is followed by a colon or a wide gap counts more than one in a sentence, such as `Total due within 30 days`. The manifest counts for each label in `labels`: the places that were `found`, the documents where it is `missing`, the places `without_value`, those in sentences that were `passed_over`, and the `more_lines` beyond a value that were not read.
+When a line limit leaves detectable continuation text, the run also emits a
+`PDF_LABEL_TRUNCATED` warning in its diagnostics.
 
 **Some layouts cannot be told apart, and are read without an error.** Look at the values once for each kind of document, with `inspect` or a run:
 

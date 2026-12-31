@@ -10,7 +10,7 @@ Module-level entry points exported directly from `import iresiphi`.
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
-| [`inspect`](#inspect) | `inspect(file, *, key=(), policy=None)` | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
+| [`inspect`](#inspect) | `inspect(file, *, key=(), policy=None, layout=False)` | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`plan`](#plan) | `plan(recipe, bindings, policy=None)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening sources. |
 | [`validate`](#validate) | `validate(recipe, bindings=None, policy=None, data_checks="none")` | Run static or bound validation checks on a recipe. |
 | [`explain`](#explain) | `explain(recipe, bindings=None, policy=None)` | Inspect a recipe's logical plan, lineage, and bound execution plan. |
@@ -40,7 +40,7 @@ Say what a file holds before there is a recipe for it. The file is read with the
 ### Syntax
 
 ```python
-iresiphi.inspect(file: dict, *, key: str | list[str] = (), policy: dict | None = None) -> dict
+iresiphi.inspect(file: dict, *, key: str | list[str] = (), policy: dict | None = None, layout: bool = False) -> dict
 ```
 
 ### Arguments
@@ -73,6 +73,9 @@ Each column has:
 | `stored` | How many values the file stores as text, numbers, dates and so on. Not given for CSV and PDF. |
 | `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
 | `samples` | The first three different values, where the policy allows them. |
+
+For a PDF, `layout=True` includes the detected bounding boxes on each selected page. Use the
+[layout viewer](../../pdf.md#view-bounding-boxes) to see them and draw a fixed extraction area.
 
 The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `TEXTS_TOUCH`, `TEXT_BESIDE_TABLE`, `ONE_TEXT_IN_ROW`, `HEADINGS_PROPOSED`, `TEXT_BELOW_TABLE`, `LABELS_PROPOSED`, `ONLY_LABELS_WITH_COLON`, `LABELS_NOT_LISTED` and `DOCUMENT_REFUSED` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
 

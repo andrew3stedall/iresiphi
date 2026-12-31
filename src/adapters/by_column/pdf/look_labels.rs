@@ -6,11 +6,11 @@ use super::super::super::pdf_settings::{DocumentFields, PdfSettings, Sought, lab
 use super::area::Area;
 use super::documents::{Going, LOOKS, Reads};
 use super::grid::Work;
-use super::headings::lines;
+use super::headings::{Box4, lines};
 use super::labels::{Texts, find, has_digit};
 use super::look::Look;
 use super::values::Reader;
-use crate::adapters::contents_pages::{LABELS, Proposals};
+use crate::adapters::contents_pages::{BoxKind, LABELS, LayoutPage, Proposals};
 use crate::model::{Error, Limits, Result};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -63,16 +63,49 @@ impl<'a> DocumentsSeen<'a> {
     pub(in super::super::super) fn page(
         &mut self,
         look: &Look<'_>,
+        layout: Option<&mut LayoutPage>,
     ) -> Result<Option<DocumentSeen>> {
+        if self.is_refused {
+            if let Some(layout) = layout {
+                let reads = Self::reads(self.settings, &self.fields, self.file);
+                let found = reads.find(look.page, &look.seen, self.limits, self.cancel)?;
+                reads.show_labels(&found, layout)?;
+            }
+            return Ok(None);
+        }
         self.step(|reads, going, limits, cancel| {
             let found = reads.find(look.page, &look.seen, limits, cancel)?;
-            reads.page(look.page, found, going)
+            reads.page(
+                (look.page, &look.seen),
+                found,
+                going,
+                (limits, cancel),
+                layout,
+            )
         })
+    }
+
+    /// Whether this page starts a document after one already read.
+    pub(in super::super::super) fn starts_another(&self, look: &Look<'_>) -> bool {
+        !self.is_refused
+            && Self::reads(self.settings, &self.fields, self.file)
+                .starts_on(look.page, &self.going)
+                .is_some_and(|(_, first)| !first)
     }
 
     /// Give the last document.
     pub(in super::super::super) fn end(&mut self) -> Result<Option<DocumentSeen>> {
         self.step(|reads, going, _, _| reads.end(going))
+    }
+
+    fn reads<'r>(settings: &'r PdfSettings, fields: &'r DocumentFields, file: usize) -> Reads<'r> {
+        Reads {
+            settings: settings.documents.as_ref().expect("the mode reads labels"),
+            fields,
+            file,
+            field_bboxes: false,
+            units: settings.units,
+        }
     }
 
     fn step(
@@ -87,14 +120,7 @@ impl<'a> DocumentsSeen<'a> {
         if self.is_refused {
             return Ok(None);
         }
-        let documents = self.settings.documents.as_ref();
-        let reads = Reads {
-            settings: documents.expect("the mode reads documents"),
-            fields: &self.fields,
-            file: self.file,
-            field_bboxes: false,
-            units: self.settings.units,
-        };
+        let reads = Self::reads(self.settings, &self.fields, self.file);
         let ended = match next(&reads, &mut self.going, self.limits, self.cancel) {
             Ok(ended) => ended,
             Err(error) if error.code == "INVALID_PDF" => {
@@ -113,6 +139,14 @@ impl<'a> DocumentsSeen<'a> {
     }
 }
 
+/// A proposed label at one of the places where it occurs.
+struct Proposal {
+    bounds: Box4,
+    label: usize,
+    right: Option<String>,
+    below: Option<String>,
+}
+
 impl Look<'_> {
     /// Propose labels of the page: the texts before a colon, and with `has_values` also others that
     /// have a text beside or below them, which can be data themselves. Only with that is it said
@@ -123,10 +157,44 @@ impl Look<'_> {
         proposals: &mut Proposals,
         limits: &Limits,
         cancel: &AtomicBool,
+        mut layout: Option<&mut LayoutPage>,
     ) -> Result<()> {
         let Some(settings) = &self.settings.documents else {
             return Ok(());
         };
+        let (names, found, has_more) = match self.proposed(has_values, settings, limits, cancel) {
+            Err(error) if error.code == "RESOURCE_LIMIT" => {
+                proposals.leave_out();
+                return Ok(());
+            }
+            result => result?,
+        };
+        if has_more {
+            proposals.leave_out();
+        }
+        for own in found {
+            let name = &names[own.label];
+            if let Some(layout) = layout.as_deref_mut() {
+                let place = super::documents::region(
+                    self.page,
+                    &self.seen.frame,
+                    own.bounds,
+                    self.settings.units,
+                );
+                layout.add(BoxKind::ProposedLabel, place, Some(name), None)?;
+            }
+            proposals.add(name, has_values.then_some([own.right, own.below]));
+        }
+        Ok(())
+    }
+
+    fn proposed(
+        &self,
+        has_values: bool,
+        settings: &super::super::super::label_settings::DocumentSettings,
+        limits: &Limits,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<String>, Vec<Proposal>, bool)> {
         let (seen, units) = (&self.seen, self.settings.units);
         let area = Area::new(&seen.frame, &settings.area, units);
         let texts = Texts::new(lines(&seen.words, |bounds| area.has(bounds)), &seen.words);
@@ -160,9 +228,7 @@ impl Look<'_> {
             }
         }
         others.all.retain(|name| !named.known.contains(name));
-        if named.all.len() + others.all.len() > LABELS {
-            proposals.leave_out();
-        }
+        let has_more = named.all.len() + others.all.len() > LABELS;
         let count = named.all.len().min(LABELS);
         let names = named.all.into_iter().chain(others.all).take(LABELS);
         let sought = |direction| {
@@ -187,6 +253,7 @@ impl Look<'_> {
             frame: &seen.frame,
             units,
             longest: limits.field_bytes,
+            count_more: false,
             work: &mut work,
         };
         let mut found = Vec::new();
@@ -200,17 +267,19 @@ impl Look<'_> {
                 let is_end = label.rest.is_none();
                 let below_of = if is_end { value(&below[at])? } else { None };
                 if at < count || right_of.is_some() || below_of.is_some() {
-                    let place = (label.bounds[1], label.bounds[0]);
-                    found.push((place, &right[at].name, right_of, below_of));
+                    found.push(Proposal {
+                        bounds: label.bounds,
+                        label: at,
+                        right: right_of,
+                        below: below_of,
+                    });
                 }
             }
         }
         // In the order of the page.
-        found.sort_by_key(|(place, ..)| *place);
-        for (_, name, right, below) in found {
-            proposals.add(name, has_values.then_some([right, below]));
-        }
-        Ok(())
+        found.sort_by_key(|proposal| (proposal.bounds[1], proposal.bounds[0]));
+        let names = right.into_iter().map(|label| label.name).collect();
+        Ok((names, found, has_more))
     }
 }
 

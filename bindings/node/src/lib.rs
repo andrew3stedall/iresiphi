@@ -439,13 +439,21 @@ pub struct InspectTask {
     file: iresiphi::Binding,
     key: Vec<String>,
     policy: iresiphi::Policy,
+    layout: bool,
 }
 impl Task for InspectTask {
     type Output = String;
     type JsValue = JsString;
     fn compute(&mut self) -> napi::Result<String> {
         Ok(envelope(|| {
-            iresiphi::inspect(&self.file, &self.key, &self.policy).map(|contents| json!(contents))
+            iresiphi::inspect_with_layout(
+                &self.file,
+                &self.key,
+                &self.policy,
+                &std::sync::atomic::AtomicBool::new(false),
+                self.layout,
+            )
+            .map(|contents| json!(contents))
         }))
     }
     fn resolve(&mut self, env: Env, output: String) -> napi::Result<JsString> {
@@ -459,6 +467,7 @@ pub fn inspect_file(
     key: Vec<String>,
     policy: Option<String>,
     contents: Option<Vec<Uint8Array>>,
+    layout: Option<bool>,
 ) -> napi::Result<AsyncTask<InspectTask>> {
     let prepare = || -> Result<InspectTask, iresiphi::Error> {
         let policy = policy
@@ -466,7 +475,12 @@ pub fn inspect_file(
             .transpose()?;
         let file = parse(&file, "INVALID_BINDING", Phase::Binding)?;
         let (file, policy) = iresiphi::access::resolve_file(file, copied(contents), policy)?;
-        Ok(InspectTask { file, key, policy })
+        Ok(InspectTask {
+            file,
+            key,
+            policy,
+            layout: layout.unwrap_or(false),
+        })
     };
     guarded(prepare).map(AsyncTask::new).map_err(refused)
 }

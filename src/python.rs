@@ -1757,12 +1757,13 @@ fn cleanup_staging(
 
 /// What a file holds, before there is a recipe for it.
 #[pyfunction]
-#[pyo3(signature = (file, key=None, policy=None))]
+#[pyo3(signature = (file, key=None, policy=None, layout=false))]
 fn inspect(
     py: Python<'_>,
     file: &Bound<'_, PyAny>,
     key: Option<Vec<String>>,
     policy: Option<&Bound<'_, PyAny>>,
+    layout: bool,
 ) -> PyResult<Py<PyAny>> {
     let (binding, policy) = binding_document(file)
         .and_then(|(file, contents)| {
@@ -1775,7 +1776,13 @@ fn inspect(
     let token = CancellationToken::new();
     let cancel = token.clone();
     let (contents, signal) = wait_for_worker(py, "iresiphi-inspect", &token, move || {
-        crate::inspect_with_cancel(&binding, &key.unwrap_or_default(), &policy, cancel.flag())
+        crate::inspect_with_layout(
+            &binding,
+            &key.unwrap_or_default(),
+            &policy,
+            cancel.flag(),
+            layout,
+        )
     })?;
     if let Some(signal) = signal {
         return Err(signal);

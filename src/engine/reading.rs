@@ -93,6 +93,25 @@ pub(super) fn pushed_eligibility_note(progress: &Progress) -> String {
     }
 }
 
+/// A capped label can be read successfully, but the caller needs to check the omitted lines.
+pub(super) fn truncated_pdf_labels(progress: &Progress) -> impl Iterator<Item = Error> + '_ {
+    progress.reads.iter().flat_map(|(source, read)| {
+        read.labels.iter().flat_map(|labels| &labels.0).filter_map(move |(name, read)| {
+            let omitted = read.more_lines;
+            (omitted > 0).then(|| {
+                Error::new(
+                    "PDF_LABEL_TRUNCATED",
+                    Phase::Source,
+                    format!("PDF label {name} has {omitted} more text lines than the binding reads"),
+                )
+                .with_subject(format!("source:{source}"))
+                .with_remediation("Inspect the page and increase lines, or set stop_at if the following text begins another field.")
+                .warning()
+            })
+        })
+    })
+}
+
 /// The placements of the scans that a source carried out with a condition.
 fn pushed_scans(progress: &Progress) -> impl Iterator<Item = &serde_json::Value> {
     progress

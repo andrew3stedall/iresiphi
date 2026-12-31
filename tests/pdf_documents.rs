@@ -811,3 +811,109 @@ fn a_read_can_be_cancelled() {
     let read = read_sources_observed(&case.recipe(), &bindings, &case.policy, &stop);
     assert_eq!(read.map(drop).unwrap_err().code, "CANCELLED");
 }
+
+#[test]
+fn a_fixed_area_reads_only_the_address_on_each_first_page() {
+    let bytes = file(&[
+        page(&[
+            (300, 80, "Invoice: A-1"),
+            (50, 112, "Jane Citizen"),
+            (50, 128, "7 Long Street"),
+            (300, 128, "Unrelated text"),
+        ]),
+        page(&[(50, 112, "Continuation text")]),
+        page(&[(300, 80, "Invoice: A-2"), (50, 112, "Hilltop Stores")]),
+    ]);
+    let case = Documents::files(&[bytes], &["Invoice", "Address"])
+        .setting("starts_at", json!("Invoice"))
+        .setting("labels", json!({"Address": {"area": [40, 95, 195, 140]}}));
+    assert_eq!(
+        case.rows(),
+        [
+            ["A-1", "Jane Citizen\n7 Long Street"],
+            ["A-2", "Hilltop Stores"]
+        ]
+    );
+    let (rows, _) = case.observed().unwrap();
+    assert_eq!(places(&rows[0], "f1").as_array().unwrap().len(), 2);
+
+    let found = iresiphi::inspect_with_layout(
+        &case.binding,
+        &[],
+        &case.policy,
+        &AtomicBool::new(false),
+        true,
+    )
+    .unwrap();
+    let found = json!(found);
+    let pages = found["layout"]["pages"].as_array().unwrap();
+    let address_boxes = |index: usize, kind: &str| {
+        pages[index]["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|own| own["name"] == "Address" && own["kind"] == kind)
+            .count()
+    };
+    assert_eq!(address_boxes(0, "value"), 2);
+    assert_eq!(address_boxes(1, "search"), 0);
+    assert_eq!(address_boxes(2, "value"), 1);
+    let boxes = pages[0]["boxes"].as_array().unwrap();
+    assert!(boxes.iter().any(|own| own["kind"] == "search"
+        && own["bbox"] == json!(["40.00", "95.00", "195.00", "140.00"])));
+}
+
+#[test]
+fn a_shortened_address_is_visible_in_run_diagnostics() {
+    let case = Documents::of(&ADDRESSES, &["Bill to", "Ship to"])
+        .setting("labels", json!({"Bill to": "below", "Ship to": {"direction": "below", "stop_at": "Exampleville", "lines": 2}}));
+    let run = iresiphi::ExecutionContext::default().run(
+        &case.recipe(),
+        &BTreeMap::from([("rows".into(), case.binding.clone())]),
+        &case.policy,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(
+        run.status,
+        iresiphi::engine::RunStatus::Succeeded,
+        "{:?}",
+        run.diagnostics
+    );
+    let warnings: Vec<_> = run
+        .diagnostics
+        .iter()
+        .filter(|note| note.code == "PDF_LABEL_TRUNCATED")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].severity, Severity::Warning);
+    assert!(
+        warnings[0]
+            .message
+            .contains("Bill to has 2 more text lines")
+    );
+    assert_eq!(
+        run.manifest["sources"]["rows"]["labels"]["Bill to"]["more_lines"],
+        2
+    );
+}
+
+#[test]
+fn a_multiline_value_to_the_right_honors_the_inline_stop() {
+    let case = Documents::of(
+        &[
+            (50, 100, "Buyer:"),
+            (200, 100, "Jane Citizen"),
+            (200, 115, "Suite 2 Phone 5550"),
+            (200, 130, "Other text"),
+        ],
+        &["Buyer"],
+    )
+    .setting("labels", json!({"Buyer": {"lines": 2, "stop_at": "Phone"}}));
+    assert_eq!(case.row(), ["Jane Citizen\nSuite 2"]);
+    let (_, read) = case.observed().unwrap();
+    assert_eq!(read.labels.unwrap().0["Buyer"].more_lines, 0);
+
+    let case = case.setting("labels", json!({"Buyer": {"lines": 2}}));
+    let (_, read) = case.observed().unwrap();
+    assert_eq!(read.labels.unwrap().0["Buyer"].more_lines, 1);
+}

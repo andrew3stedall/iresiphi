@@ -36,6 +36,19 @@ test('the helper writes the binding of a PDF', () => {
   assert.equal(rsp.pdf('a.pdf', {mode: 'words', ocr: 'never'}).path, path.resolve('a.pdf'));
 });
 
+test('inspect shows the fixed extraction area and the word boxes', async () => {
+  const binding = rsp.pdf(file, {
+    mode: 'document', ocr: 'never', labels: {address: {area: [0, 0, 612, 792]}},
+  });
+  const {layout} = await rsp.inspect(binding, {layout: true});
+  assert.equal(layout.units, 'points');
+  const boxes = layout.pages[0].boxes;
+  assert.ok(boxes.some(box => box.kind === 'search' && box.name === 'address'));
+  assert.ok(boxes.some(box => box.kind === 'value' && box.name === 'address'));
+  assert.ok(boxes.some(box => box.kind === 'word'));
+  assert.ok(boxes.every(box => !('text' in box)));
+});
+
 test('the words of a PDF are those that Rust and Python read', async t => {
   const recipe = new rsp.Recipe(golden.canonical_json);
   t.after(() => recipe.close());

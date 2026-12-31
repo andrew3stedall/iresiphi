@@ -5,7 +5,7 @@
 use super::{
     err,
     formats::{DATE_FORMAT, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
-    page_area::{CROP, Length, OUTSIDE, PAGES, PageArea, WITHIN, counted, furthest},
+    page_area::{CROP, Length, OUTSIDE, PAGES, PageArea, WITHIN, corners, counted, furthest},
 };
 use crate::columns::PageUnits;
 use crate::model::*;
@@ -25,7 +25,9 @@ const LINES: &str = "lines";
 const STOP_AT: &str = "stop_at";
 const VALUE_REGEX: &str = "value_regex";
 const TAKE: &str = "take";
-const RULE: [&str; 8] = [
+const AREA: &str = "area";
+const RULE: [&str; 9] = [
+    AREA,
     DIRECTION,
     TEXT,
     REGEX,
@@ -78,6 +80,8 @@ pub(super) enum Said {
     Texts(Vec<String>),
     /// As this matches, which is made for where the value is.
     Pattern(RegexPattern),
+    /// The value is in a fixed rectangle on the first page of each document.
+    Area([Length; 4]),
 }
 
 /// How one label is found, and its value.
@@ -143,6 +147,19 @@ impl LabelRule {
             });
             text.transpose()
         };
+        if let Some(area) = own.get(AREA) {
+            if [TEXT, REGEX, DIRECTION, BOX, TAKE]
+                .iter()
+                .any(|key| own.contains_key(*key))
+            {
+                return Err(wrong(
+                    "area cannot be combined with text, regex, direction, box or take",
+                ));
+            }
+            rule.said =
+                Said::Area(corners(AREA, area, units).map_err(|error| wrong(&error.message))?);
+            rule.lines = usize::MAX;
+        }
         rule.direction = own.get(DIRECTION).map(direction).transpose()?;
         match (own.get(TEXT), text(REGEX)?) {
             (Some(_), Some(_)) => {
@@ -276,6 +293,13 @@ impl DocumentSettings {
                 .ok_or_else(|| invalid(format!("{STARTS_AT} must be a label")))
         });
         let starts_at = starts_at.transpose()?;
+        if let Some(rule) = starts_at.as_ref().and_then(|name| labels.get(name))
+            && matches!(rule.said, Said::Area(_))
+        {
+            return Err(invalid(
+                "starts_at must name a label that is found by its text, to tell the first page of each document apart",
+            ));
+        }
         if let Some(name) = labels.keys().chain(&starts_at).find(|name| is_place(name)) {
             return Err(invalid(format!(
                 "{name} is the place of a record in the file, and no label"

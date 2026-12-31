@@ -189,7 +189,15 @@ impl<'a> Records<'a> {
         let wanted = Arc::clone(&self.wanted);
         // They say whether the tables of the page are of another document.
         if let (Some(reads), Some(found)) = (wanted.reads_labels(), found.labels) {
-            let ended = found.and_then(|found| reads.page(page, found, &mut self.documents));
+            let ended = found.and_then(|found| {
+                reads.page(
+                    (page, seen),
+                    found,
+                    &mut self.documents,
+                    (limits, cancel),
+                    None,
+                )
+            });
             let added = ended.map_err(boxed).and_then(|ended| match ended {
                 Some(document) => self.end(&reads, &document),
                 None => Ok(()),

@@ -3,13 +3,13 @@
 use super::super::super::budgets::limit;
 use super::super::super::label_settings::Direction;
 use super::super::super::pdf_settings::Sought;
-use super::area::middle;
+use super::area::{contains_center, middle};
 use super::frame::{Frame, TICKS_IN_POINT};
 use super::grid::Work;
 use super::headings::Box4;
 use super::labels::{Known, Label, Spot, Texts, has_digit, union};
 use crate::columns::PageUnits;
-use crate::model::{Phase, Result};
+use crate::model::{Error, Phase, Result};
 use std::ops::Range;
 
 /// How far to the side of its label a value can be, when the binding does not say: three inches.
@@ -54,11 +54,23 @@ pub(super) struct Reader<'a, 'c> {
     pub(super) frame: &'a Frame,
     pub(super) units: PageUnits,
     pub(super) longest: usize,
+    pub(super) count_more: bool,
     pub(super) work: &'a mut Work<'c>,
 }
 
 /// The lines that a value was found on, and how many more there are.
-type Lines = std::result::Result<(Vec<Piece>, usize), &'static str>;
+type Lines = std::result::Result<(Vec<Piece>, usize), ReadError>;
+
+enum ReadError {
+    Unclear(&'static str),
+    Aborted(Error),
+}
+
+impl From<&'static str> for ReadError {
+    fn from(reason: &'static str) -> Self {
+        Self::Unclear(reason)
+    }
+}
 
 fn overlaps(a: &Box4, b: &Box4) -> bool {
     a[0] < b[2] && a[2] > b[0]
@@ -81,13 +93,45 @@ impl Reader<'_, '_> {
         };
         let below = self.nearest(&label.bounds, Direction::Below, label);
         let (value, more_lines) = match found {
-            Err(why) => (Err(why), 0),
+            Err(ReadError::Unclear(why)) => (Err(why), 0),
+            Err(ReadError::Aborted(error)) => return Err(error),
             Ok((lines, more)) => (self.value(&lines, sought)?, more),
         };
         Ok(Got {
             value,
             searched,
             is_above_text: below.is_some(),
+            more_lines,
+        })
+    }
+
+    /// Read the lines formed by words in a fixed rectangle.
+    pub(super) fn read_area(&self, bounds: Box4, sought: &Sought) -> Result<Got> {
+        let mut lines = Vec::new();
+        let mut more_lines = 0;
+        for (at, line) in self.texts.lines.iter().enumerate() {
+            let words = 0..line.words.len();
+            let stop = sought.rule.stop_at.as_ref().and_then(|stop| {
+                words
+                    .clone()
+                    .find(|first| self.says(at, *first..words.end, stop))
+            });
+            let end = stop.unwrap_or(words.end);
+            if end > 0 {
+                if lines.len() < sought.rule.lines {
+                    lines.push((at, 0..end, 0));
+                } else {
+                    more_lines += 1;
+                }
+            }
+            if stop.is_some() {
+                break;
+            }
+        }
+        Ok(Got {
+            value: self.value(&lines, sought)?,
+            searched: bounds,
+            is_above_text: false,
             more_lines,
         })
     }
@@ -187,7 +231,7 @@ impl Reader<'_, '_> {
         own.map(|(at, _)| at).collect()
     }
 
-    fn right(&self, label: &Label, sought: &Sought) -> Lines {
+    fn right(&mut self, label: &Label, sought: &Sought) -> Lines {
         let has_pattern = sought.rule.value.is_some();
         let edge = label.bounds[2];
         let reaches = |line: usize, run: &Range<usize>| {
@@ -211,7 +255,7 @@ impl Reader<'_, '_> {
                     return Ok((Vec::new(), 0));
                 };
                 if !all.is_empty() {
-                    return Err(SEVERAL);
+                    return Err(SEVERAL.into());
                 }
                 one
             }
@@ -224,6 +268,7 @@ impl Reader<'_, '_> {
             }
             false => first,
         };
+        let end = words.end;
         let words = self.cut(line, words, byte, sought)?;
         if words.is_empty() {
             return Ok((Vec::new(), 0));
@@ -236,14 +281,19 @@ impl Reader<'_, '_> {
             && !words.clone().any(|at| has_digit(self.texts.word(line, at)))
             && self.can_be_heading(label, &place)
         {
-            return Err(BESIDE_OR_BELOW);
+            return Err(BESIDE_OR_BELOW.into());
         }
         if is_open && !label.is_set_off && !has_digit(&self.texts.word(line, words.start)[byte..]) {
-            return Err(LONGER);
+            return Err(LONGER.into());
         }
+        let stopped = self.is_stop(line, words.end..end, sought);
         let mut lines = vec![(line, words, byte)];
-        self.go_on(&mut lines, place, Direction::Below, label, sought)?;
-        Ok((lines, 0))
+        let more = if stopped {
+            0
+        } else {
+            self.go_on(&mut lines, place, Direction::Below, label, sought)?
+        };
+        Ok((lines, more))
     }
 
     /// Whether a label and the text beside it can be headings with their values below them. Not
@@ -289,7 +339,7 @@ impl Reader<'_, '_> {
                 return Ok((Vec::new(), 0));
             };
             if !all.is_empty() {
-                return Err(SEVERAL);
+                return Err(SEVERAL.into());
             }
             one
         };
@@ -344,25 +394,27 @@ impl Reader<'_, '_> {
         })
     }
 
-    fn upright(&self, label: &Label, sought: &Sought, direction: Direction) -> Lines {
+    fn upright(&mut self, label: &Label, sought: &Sought, direction: Direction) -> Lines {
         let Some((line, runs)) = self.nearest(&label.bounds, direction, label) else {
             return Ok((Vec::new(), 0));
         };
         let words = match (&runs[..], &sought.rule.value) {
             ([one], _) => one.clone(),
             ([first, .., last], Some(_)) => first.start..last.end,
-            _ => return Err(SEVERAL),
+            _ => return Err(SEVERAL.into()),
         };
         let place = self.texts.bounds(line, &words);
         let others = self.texts.runs[label.line].iter();
         let mut others = others.filter(|run| **run != label.run);
         if others.any(|run| overlaps(&self.texts.bounds(label.line, run), &place)) {
-            return Err(ACROSS);
+            return Err(ACROSS.into());
         }
+        let end = words.end;
         let words = self.cut(line, words, 0, sought)?;
         if words.is_empty() {
             return Ok((Vec::new(), 0));
         }
+        let stopped = self.is_stop(line, words.end..end, sought);
         let mut lines = vec![(line, words, 0)];
         let over = [
             place[0].min(label.bounds[0]),
@@ -370,26 +422,44 @@ impl Reader<'_, '_> {
             place[2].max(label.bounds[2]),
             place[3],
         ];
-        let more = self.go_on(&mut lines, over, direction, label, sought)?;
+        let more = if stopped {
+            0
+        } else {
+            self.go_on(&mut lines, over, direction, label, sought)?
+        };
         if direction == Direction::Above {
             lines.reverse();
         }
         Ok((lines, more))
     }
 
+    fn is_stop(&self, line: usize, remaining: Range<usize>, sought: &Sought) -> bool {
+        !remaining.is_empty()
+            && sought
+                .rule
+                .stop_at
+                .as_ref()
+                .is_some_and(|stop| self.says(line, remaining, stop))
+    }
+
     /// Add the lines on which a value goes on, up to as many as it has, and give the number of the
     /// others. `place` is the first line of it.
     fn go_on(
-        &self,
+        &mut self,
         lines: &mut Vec<Piece>,
         mut place: Box4,
         direction: Direction,
         label: &Label,
         sought: &Sought,
-    ) -> std::result::Result<usize, &'static str> {
+    ) -> std::result::Result<usize, ReadError> {
         let mut more = 0;
-        let is_beside = sought.rule.direction() == Direction::Right;
-        while !is_beside || lines.len() < sought.rule.lines {
+        // When reading an unconfigured field to the right, nearby body text is common.
+        let can_count =
+            self.count_more && (sought.rule.direction.is_some() || sought.rule.lines > 1);
+        while can_count || lines.len() < sought.rule.lines {
+            self.work
+                .add(1 + self.texts.lines.len())
+                .map_err(ReadError::Aborted)?;
             let Some((line, runs)) = self.nearest(&place, direction, label) else {
                 break;
             };
@@ -403,21 +473,25 @@ impl Reader<'_, '_> {
             }
             let [run] = &runs[..] else {
                 if lines.len() < sought.rule.lines {
-                    return Err(SEVERAL);
+                    return Err(SEVERAL.into());
                 }
                 break;
             };
             let words = match self.cut(line, run.clone(), 0, sought) {
                 Ok(words) => words,
                 Err(_) if lines.len() >= sought.rule.lines => run.clone(),
-                Err(why) => return Err(why),
+                Err(why) => return Err(why.into()),
             };
             if words.is_empty() {
                 break;
             }
+            let stopped = self.is_stop(line, words.end..run.end, sought);
             match lines.len() < sought.rule.lines {
                 true => lines.push((line, words, 0)),
                 false => more += 1,
+            }
+            if stopped {
+                break;
             }
             // The next line is below this one, and still as wide as what is read.
             place = [place[0], own[1], place[2], own[3]];
@@ -429,11 +503,8 @@ impl Reader<'_, '_> {
         let direction = sought.rule.direction();
         let has_pattern = sought.rule.value.is_some();
         let is_in = |line: usize, at: usize| {
-            let (x, y) = middle(self.texts.lines[line].words[at].1);
             let is_label = line == label.line && label.words.contains(&at);
-            !is_label
-                && (bounds[0]..=bounds[2]).contains(&x)
-                && (bounds[1]..=bounds[3]).contains(&y)
+            !is_label && contains_center(bounds, self.texts.lines[line].words[at].1)
         };
         let mut found: Vec<Piece> = Vec::new();
         // Text that is in one word with the label is of the value, wherever the box starts.
@@ -463,22 +534,32 @@ impl Reader<'_, '_> {
                 ([first, .., last], _) if has_pattern => first.start..last.end.min(count),
                 ([first, ..], Direction::Right) => first.clone(),
                 ([.., last], Direction::Left) => last.clone(),
-                _ => return Err(SEVERAL),
+                _ => return Err(SEVERAL.into()),
             };
             found.push((line, words, byte));
         }
         if direction == Direction::Above {
             found.reverse();
         }
-        let more = found.len().saturating_sub(sought.rule.lines);
-        found.truncate(sought.rule.lines);
+        let mut more = 0;
         let mut lines = Vec::new();
         for (line, words, byte) in found {
-            let words = self.cut(line, words, byte, sought)?;
-            if words.is_empty() {
+            let cut = self.cut(line, words.clone(), byte, sought);
+            let taken = match cut {
+                Err(_) if lines.len() >= sought.rule.lines => words.clone(),
+                cut => cut?,
+            };
+            if taken.is_empty() {
                 break;
             }
-            lines.push((line, words, byte));
+            if lines.len() < sought.rule.lines {
+                lines.push((line, taken.clone(), byte));
+            } else {
+                more += 1;
+            }
+            if self.is_stop(line, taken.end..words.end, sought) {
+                break;
+            }
         }
         if direction == Direction::Above {
             lines.reverse();

@@ -780,6 +780,26 @@ fn inspect_says_which_tables_there_are() {
     );
     assert_eq!(first["key"]["unique"], true);
     assert_eq!(found["tables"][1]["drawn"][0]["table"], 2);
+    let case = Tables::new(&bytes, &[]);
+    let layout = iresiphi::inspect_with_layout(
+        &case.binding,
+        &[],
+        &case.policy,
+        &std::sync::atomic::AtomicBool::new(false),
+        true,
+    )
+    .unwrap()
+    .layout
+    .unwrap();
+    let boxes = json!(layout.pages[0].boxes);
+    let boxes = boxes.as_array().unwrap();
+    assert_eq!(boxes.iter().filter(|own| own["kind"] == "cell").count(), 9);
+    assert!(
+        boxes
+            .iter()
+            .any(|own| own["kind"] == "table" && own["bbox"] == first["drawn"][0]["bbox"])
+    );
+
     let notes = |case: Tables| -> Vec<String> {
         let found = json!(case.inspect(&[]));
         let notes = found["tables"][0]["notes"].as_array().unwrap().clone();

@@ -473,6 +473,7 @@ fn execute(
 
     let reading = Instant::now();
     let sources = read_sources(declared, bindings, policy, cancel, progress)?;
+    diagnostics.extend(reading::truncated_pdf_labels(progress));
     let validating = Instant::now();
     let rows_read = sources.values().map(HeldRows::len).sum::<usize>();
     report_reading(rows_read, progress);

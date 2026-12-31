@@ -121,11 +121,12 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   `pdf/going_on.rs` joins the parts of a table over several pages, and `pdf/in_order.rs` hands on
   the pages in order when several threads draw them.
   For documents, `pdf/labels.rs` finds the labels on a page, `pdf/values.rs` reads what is beside,
-  below or above each, and `pdf/documents.rs` makes one record of the pages of a document. The rows
+  below or above each or in a fixed area, and `pdf/documents.rs` makes one record of the pages of a document. The rows
   of a table can have these labels too. They wait in `pdf/going_on.rs` until their document ends.
   `pdf/look.rs` goes through a file for `inspect`, in place of `pdf.rs`, and
-  `pdf/look_labels.rs` through its labels, some of which it proposes. All are
-  compiled only with the `pdf` feature.
+  `pdf/look_labels.rs` through its labels, some of which it proposes. They add bounding boxes
+  to `contents_pages.rs` when requested. `python/iresiphi/pdf_layout.py` draws those boxes in
+  an offline HTML viewer. The Rust PDF reader modules are compiled with the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 

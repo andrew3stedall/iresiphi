@@ -121,8 +121,10 @@ class LabelRule(TypedDict, total=False):
     box: Sequence[Length]
     """Where the value is, in ``units``: the nearest and the furthest place from the label, and from
     where to where across that."""
+    area: Sequence[Length]
+    """A fixed rectangle on the first page of the document, in binding units."""
     lines: int
-    """The most lines that the value has. 1 when left out."""
+    """The most lines the value has. Defaults to all lines for an area and 1 for a label."""
     stop_at: str
     """The text before which the value ends."""
     value_regex: str

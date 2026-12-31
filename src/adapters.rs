@@ -47,8 +47,10 @@ mod xlsx_values;
 
 #[cfg(test)]
 pub(crate) use column_rows::in_columns;
-pub use contents::{Contents, inspect, inspect_with_cancel};
-pub use contents_pages::{PageContent, PageGroup, PdfPages, ProposedLabel};
+pub use contents::{Contents, inspect, inspect_with_cancel, inspect_with_layout};
+pub use contents_pages::{
+    BoxKind, LayoutBox, LayoutPage, PageContent, PageGroup, PdfLayout, PdfPages, ProposedLabel,
+};
 pub use contents_table::{ColumnContents, DrawnTable, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
 pub(crate) use pdf_settings::{check_pdf_binding, with_repeated_labels};

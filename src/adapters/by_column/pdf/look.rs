@@ -7,6 +7,7 @@ use super::document::{Document, Seen};
 use super::going_on::{Again, Before};
 use super::records::{number, records_of, region, value};
 use super::tables::{Kind, Part, Table, in_table};
+use crate::adapters::contents_pages::{BoxKind, LayoutPage, PdfLayout};
 use crate::adapters::{DrawnTable, Note, PageContent, PageGroup, check_cancel};
 use crate::columns::PageUnits;
 use crate::model::{Error, Limits, Result};
@@ -76,6 +77,34 @@ impl Look<'_> {
         }
     }
 
+    /// Add the native text on the whole page, including what is outside the binding's crop.
+    pub(in super::super::super) fn layout<'a>(
+        &self,
+        layout: Option<&'a mut PdfLayout>,
+        has_values: bool,
+        limits: &Limits,
+        cancel: &AtomicBool,
+    ) -> Result<Option<&'a mut LayoutPage>> {
+        let Some(layout) = layout.filter(|_| self.settings.reads_page(self.page)) else {
+            return Ok(None);
+        };
+        let layout = layout.page(self.group(), limits.retained_bytes)?;
+        let units = self.settings.units;
+        for (mode, kind) in [
+            (PdfMode::Words, BoxKind::Word),
+            (PdfMode::Lines, BoxKind::Line),
+            (PdfMode::Blocks, BoxKind::Block),
+        ] {
+            for record in records_of(&self.seen.words, mode) {
+                check_cancel(cancel)?;
+                let place = region(self.page, &self.seen.frame, record, units);
+                let text = (has_values && mode == PdfMode::Words).then(|| record[0].text.as_str());
+                layout.add(kind, place, None, text)?;
+            }
+        }
+        Ok(Some(layout))
+    }
+
     /// Give each record with its number on the page, and what `columns` have of it.
     pub(in super::super::super) fn records(
         &self,
@@ -115,6 +144,11 @@ pub(in super::super::super) struct TableSeen<'a> {
 }
 
 impl Look<'_> {
+    /// A table cannot continue across the start of another document.
+    pub(in super::super::super) fn start_document(&self) {
+        self.before.replace(None);
+    }
+
     /// Give each table that the binding reads of the page.
     pub(in super::super::super) fn tables(
         &self,
@@ -265,6 +299,30 @@ impl TableSeen<'_> {
             columns: table.grid.columns(),
             bbox: [0, 1, 2, 3].map(|edge| whole.edge_text(edge)),
         }
+    }
+
+    /// Add the table and all of its cells, including merged and empty cells.
+    pub(in super::super::super) fn layout(
+        &self,
+        layout: &mut LayoutPage,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let (look, table) = (self.look, &self.table);
+        let (page, frame, units) = (look.page, &look.seen.frame, look.settings.units);
+        let name = format!("Table {}", table.number);
+        layout.add(
+            BoxKind::Table,
+            table.whole(page, frame, units),
+            Some(&name),
+            None,
+        )?;
+        for cell in &table.grid.cells {
+            check_cancel(cancel)?;
+            let bounds = table.grid.bounds(&cell.rows, &cell.columns);
+            let place = super::documents::region(page, frame, bounds, units);
+            layout.add(BoxKind::Cell, place, None, None)?;
+        }
+        Ok(())
     }
 
     /// Give each row with its number, and then what a run would refuse or could misread, with

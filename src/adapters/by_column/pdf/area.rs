@@ -19,6 +19,12 @@ pub(super) fn box_of(word: &Word) -> [i64; 4] {
     [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(ticks)
 }
 
+/// Whether the center of a word falls in the given box.
+pub(super) fn contains_center(bounds: [i64; 4], word: [i64; 4]) -> bool {
+    let (x, y) = middle(word);
+    (bounds[0]..=bounds[2]).contains(&x) && (bounds[1]..=bounds[3]).contains(&y)
+}
+
 /// The middle of a box.
 pub(super) fn middle([x0, y0, x1, y1]: [i64; 4]) -> (i64, i64) {
     (x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2)
