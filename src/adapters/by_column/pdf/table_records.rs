@@ -261,7 +261,7 @@ impl<'a> Reads<'a> {
                 tally.passed.entry(width).or_insert(place);
                 continue;
             };
-            table.fill(&plan.repeats);
+            table.fill(&plan.repeats, &plan.left_out);
             let table = &*table;
             tally.read += 1;
             tally.widths.insert(width);

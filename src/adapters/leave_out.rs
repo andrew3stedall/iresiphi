@@ -138,16 +138,21 @@ impl NotRecords<'_> {
     /// Whether to leave out the row whose cells are `cell`, counting it if so. A cell the
     /// row does not have holds nothing, not even the empty text.
     pub(super) fn has<'c>(&self, cell: impl Fn(usize) -> Option<&'c str>) -> bool {
-        let found = self.columns.iter().any(|(position, texts)| {
-            cell(*position).is_some_and(|cell| {
-                texts.equals.iter().any(|text| text == cell)
-                    || texts.starts_with.iter().any(|text| cell.starts_with(text))
-            })
-        });
+        let found = self.is_one(cell);
         if found {
             self.found.fetch_add(1, Ordering::Relaxed);
         }
         found
+    }
+
+    /// The same, without counting it.
+    pub(super) fn is_one<'c>(&self, cell: impl Fn(usize) -> Option<&'c str>) -> bool {
+        self.columns.iter().any(|(position, texts)| {
+            cell(*position).is_some_and(|cell| {
+                texts.equals.iter().any(|text| text == cell)
+                    || texts.starts_with.iter().any(|text| cell.starts_with(text))
+            })
+        })
     }
 
     /// Whether one of the cells has a text that says so, and is not only blank. This counts

@@ -400,26 +400,38 @@ impl Table {
     }
 
     /// Find the value of each column that `repeats` in the rows where it is empty: without lines,
-    /// a merged cell looks like one with text and empty ones below it.
-    pub(super) fn fill(&mut self, repeats: &[bool]) {
+    /// a merged cell looks like one with text and empty ones below it. The text of a row that is
+    /// `left_out` is no value of those below it.
+    pub(super) fn fill(&mut self, repeats: &[bool], left_out: &NotRecords<'_>) {
         if self.is_drawn {
             return;
         }
-        let columns = repeats.iter().enumerate().map(|(column, repeats)| {
-            repeats.then(|| {
-                let mut last = None;
-                let rows = 0..self.grid.rows();
-                let rows = rows.map(|row| {
-                    let own = self.grid.cell(row, column);
-                    if row >= self.start && own.is_some_and(|cell| !self.texts[cell].is_empty()) {
-                        last = own;
-                    }
-                    last
-                });
-                rows.collect()
-            })
-        });
-        self.above = columns.collect();
+        let rows = self.grid.rows();
+        let mut above: Vec<_> = (repeats.iter())
+            .map(|repeats| repeats.then(|| vec![None; self.start]))
+            .collect();
+        let mut last = vec![None; repeats.len()];
+        for row in self.start..rows {
+            let mut now = last.clone();
+            for column in (0..repeats.len()).filter(|column| repeats[*column]) {
+                let own = self.grid.cell(row, column);
+                if own.is_some_and(|cell| !self.texts[cell].is_empty()) {
+                    now[column] = own;
+                }
+            }
+            let text = |column: usize| {
+                let cell = now[column].or(self.grid.cell(row, column));
+                Some(cell.map_or("", |cell| self.texts[cell].as_str()))
+            };
+            let is_record = !left_out.is_one(text);
+            for (own, now) in above.iter_mut().zip(&now) {
+                own.iter_mut().for_each(|own| own.push(*now));
+            }
+            if is_record {
+                last = now;
+            }
+        }
+        self.above = above;
     }
 
     /// The cell that a row has its value of a column from, when that is one above it.

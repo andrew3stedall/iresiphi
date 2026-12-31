@@ -117,7 +117,7 @@ rsp.pdf("orders.pdf", mode="table", ocr="never", header_rows=2, repeated_columns
 
 The evidence of each of these rows points to the whole merged cell. A value is never repeated over columns.
 
-Without lines, a merged cell looks like a cell with text and empty ones below it. So there, an empty cell of a column in `repeated_columns` has the last value above it in the table, also where nothing was meant to be there.
+Without lines, a merged cell looks like a cell with text and empty ones below it. So there, an empty cell of a column in `repeated_columns` has the last value above it in the table, also where nothing was meant to be there. The text of a row that `leave_out` names is never repeated.
 
 ### Rows that are not records
 

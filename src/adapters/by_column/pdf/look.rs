@@ -136,11 +136,24 @@ impl Look<'_> {
                     .is_some_and(|name| settings.repeated.contains(name))
             };
             let repeats: Vec<bool> = table.names.iter().map(is_repeated).collect();
-            table.fill(&repeats);
+            let none = LeaveOut::default();
+            let left_out = rules(&table, &settings.leave_out, &none);
+            let left_out = left_out.locate(|name| table.named(name).next());
+            let left_out = left_out.map_err(on_page)?;
+            table.fill(&repeats, &left_out);
             each(TableSeen { look: self, table })
                 .map_err(|error| on_page(in_table(error, number, None)))?;
         }
         Ok(())
+    }
+}
+
+/// What to leave out of a table. One that lacks the columns that say so need not have them.
+fn rules<'a>(table: &Table, own: &'a LeaveOut, none: &'a LeaveOut) -> &'a LeaveOut {
+    let mut names = own.columns();
+    match names.all(|name| table.named(name).next().is_some()) {
+        true => own,
+        false => none,
     }
 }
 
@@ -182,14 +195,8 @@ impl TableSeen<'_> {
             table.named(name).for_each(|at| repeats[at] = true);
         }
         let place = |name: &str| table.named(name).next();
-        // Another table need not have the columns that say what to leave out.
-        let has_all = settings
-            .leave_out
-            .columns()
-            .all(|name| place(name).is_some());
         let none = LeaveOut::default();
-        let rules = if has_all { &settings.leave_out } else { &none };
-        let left_out = rules.locate(place)?;
+        let left_out = rules(table, &settings.leave_out, &none).locate(place)?;
         let mut notes: Vec<(Note, usize)> = Vec::new();
         if !table.uneven.is_empty() || table.has_heading_above_others() {
             notes.push((

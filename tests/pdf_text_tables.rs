@@ -456,6 +456,18 @@ fn an_empty_cell_can_have_the_value_above_it() {
     };
     assert_eq!(place(0, "f0"), place(1, "f0"), "where the value stands");
     assert_ne!(place(0, "f1"), place(1, "f1"));
+    // The text of a row that is left out says nothing of those below it.
+    let forward = [
+        row(120, "Forward", "", "", "9.00"),
+        row(140, "A1", "Bolt", "4", "1.00"),
+        row(160, "Subtotal", "", "4", "1.00"),
+        row(180, "", "Nail", "2", "2.00"),
+    ];
+    let forward = page(&(names(100) + &forward.concat()));
+    let case = spaced(&forward, &["Item", "Amount"])
+        .setting("repeated_columns", json!(["Item"]))
+        .setting("leave_out", json!({"Item": ["Forward", "Subtotal"]}));
+    assert_eq!(case.rows(), said(&[&["A1", "1.00"], &["A1", "2.00"]]));
     // Nothing is filled that the binding does not name.
     let case = spaced(&bytes, &["Item"]).setting("wrapped_columns", json!([]));
     assert_eq!(case.rows()[1], ["-"]);
