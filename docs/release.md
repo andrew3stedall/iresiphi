@@ -146,3 +146,7 @@ A file can't be replaced once it is on PyPI. If a release is wrong:
 Delete a release only if it exposes something that must not be public, such as a
 secret or private data. Deleting doesn't free the version number. Rotate any exposed
 credential first.
+
+For the npm preview, run `scripts/ci/local.sh node npm`. The npm job stages the
+release addon and the declared files only. Keep the private flag until the
+separate npm freeze. Never publish the development addon.

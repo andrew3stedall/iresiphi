@@ -221,3 +221,11 @@ the whole bundle and converts all its rows on return.
 Thrown errors expose their diagnostic fields directly. `message` includes advice,
 `record.message` holds the raw diagnostic, and `others` contains additional
 faults. Inspection can report `timestamp` as both storage and reading type.
+
+### Linux preview package
+
+The archive targets Linux x64 with glibc 2.28 or later and Node 22 or 24.
+Unsupported hosts receive `ERR_IRESIPHI_UNSUPPORTED_HOST` unless npm rejects
+installation first. The addon ships without Snowflake. For a source build with
+that connector, run `cargo build --locked --features snowflake` in
+`bindings/node` and copy `target/debug/libiresiphi_node.so` to `iresiphi.node`.

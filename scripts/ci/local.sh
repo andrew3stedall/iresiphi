@@ -3,7 +3,7 @@
 # commit and keeps the evidence under ci-artifacts/local/<sha>/. See docs/ci.md.
 #
 # Usage: scripts/ci/local.sh [--ref REF] [JOB...]
-#   JOB      rust | wheels | node | audit (default: all four, in that order)
+#   JOB      rust | wheels | node | audit (default) or npm (separate archive build)
 #   --ref    commit or branch to test (default: HEAD)
 #
 # Needs: x86_64 Linux, rustup (the repo pins the toolchain), python3, curl,
@@ -15,7 +15,7 @@ jobs=()
 while (($#)); do
   case "$1" in
     --ref) ref="$2"; shift ;;
-    rust | wheels | node | audit) jobs+=("$1") ;;
+    rust | wheels | node | audit | npm) jobs+=("$1") ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -56,6 +56,20 @@ mkdir -p "$cache/worktrees" "$cache/node" "$evidence"
 git -C "$repo" worktree remove --force "$worktree" 2>/dev/null || true
 git -C "$repo" worktree add --quiet --detach "$worktree" "$sha"
 trap cleanup EXIT
+job_npm() {
+  prepare_node
+  local out="$worktree/ci-artifacts/npm"
+  mkdir -p "$out"
+  export PATH="$cache/node/node-v${node_versions[0]}-linux-x64/bin:$PATH"
+  echo "$sha $manylinux_image"
+  node -v
+  npm -v
+  python3 scripts/third_party_notices.py --node --check
+  (cd bindings/node && npm ci --ignore-scripts && node_modules/.bin/tsc -p tsconfig.build.json)
+  docker run --rm -v "$worktree:/io:ro" -v "$out:/out" "$manylinux_image" bash /io/scripts/ci/build-addon.sh
+  python3 scripts/ci/pack-node.py "$out"
+}
+
 cd "$worktree"
 
 job_audit() {
@@ -84,7 +98,7 @@ job_wheels() {
   bash scripts/ci/linux-wheels.sh "$manylinux_image"
 }
 
-job_node() {
+prepare_node() {
   local version dist
   for version in "${node_versions[@]}"; do
     dist="$cache/node/node-v$version-linux-x64"
@@ -98,6 +112,14 @@ job_node() {
         rm "node-v$version-linux-x64.tar.xz"
       )
     fi
+  done
+}
+
+job_node() {
+  prepare_node
+  local version dist
+  for version in "${node_versions[@]}"; do
+    dist="$cache/node/node-v$version-linux-x64"
     echo "== Node $version"
     (
       export PATH="$dist/bin:$PATH"

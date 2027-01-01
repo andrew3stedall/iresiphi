@@ -400,3 +400,6 @@ recorded hashes. `scripts/ci/test_release.py` tests both.
 two-workflow validation folder.
 
 `scripts/bench/node.cjs` times native result delivery and timer delays on Node.
+
+`scripts/ci/build-addon.sh` builds the Linux release addon in the wheel image.
+`scripts/ci/pack-node.py` checks its imports, stages the package and verifies the archive.

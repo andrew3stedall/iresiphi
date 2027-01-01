@@ -73,5 +73,15 @@
     "version": "2.1.2+zstd.1.5.7",
     "checksum": "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3",
     "source": "zstd/LICENSE"
+  },
+  "napi": {
+    "version": "2.16.17",
+    "checksum": "55740c4ae1d8696773c78fdafd5d0e5fe9bc9f1b071c7ba493ba5c413a9184f3",
+    "source": "https://github.com/napi-rs/napi-rs/blob/f2178312d0e3e07beecc19836b91716a229107d3/LICENSE"
+  },
+  "napi-sys": {
+    "version": "2.4.0",
+    "checksum": "427802e8ec3a734331fec1035594a210ce1ff4dc5bc1950530920ab717964ea3",
+    "source": "https://github.com/napi-rs/napi-rs/blob/f1b8ab5e645e674df33c796ef75aa278cd1b4a31/LICENSE"
   }
 }

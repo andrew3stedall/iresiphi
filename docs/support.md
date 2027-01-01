@@ -179,3 +179,6 @@ workflows from public instructions, freight review and a non-freight operational
 ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)).
 
 Snowflake filters run locally even when `explain` reports eligibility pushdown.
+
+The npm preview targets Linux x64 with glibc 2.28 or newer on Node 22 and 24.
+Snowflake execution requires the optional source feature.
