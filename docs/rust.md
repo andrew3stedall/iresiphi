@@ -1,6 +1,6 @@
 # Use the Rust crate
 
-The `iresiphi` crate holds the core validator, planner, adapters and execution engine shared by Python and Node.js. It is not published to crates.io in 0.1.0; use it from a local checkout or git dependency.
+The `iresiphi` crate holds the core validator, planner, adapters and execution engine shared by Python and Node.js. It is not published to crates.io in 0.1.1; use it from a local checkout or git dependency.
 
 ## Requirements
 
@@ -23,6 +23,8 @@ To enable the optional Snowflake table adapter ([snowflake.md](snowflake.md)), t
 [dependencies]
 iresiphi = { path = "/path/to/iresiphi", features = ["snowflake"] }
 ```
+
+The `pdf` feature reads the words, lines and blocks of PDF files ([pdf.md](pdf.md)). Both can be on at once.
 
 The library crate does not install a global allocator so your binary keeps control of its own. For large runs that allocate many small values across threads, the repository examples and Python/Node bindings use `mimalloc`.
 

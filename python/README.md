@@ -12,30 +12,44 @@ recipe, it runs with the same recipe hash. If a column, or a required field of a
 record, is missing, the error names it. Each run records evidence, so you can trace a
 result, or a record that didn't resolve, back to its inputs.
 
-0.1.0 is an alpha developer preview.
+0.1.1 is an alpha developer preview.
 
 ## Install
+
+With [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv add iresiphi
+```
+
+Or with `pip`:
 
 ```sh
 pip install iresiphi
 ```
 
-Wheels are published for CPython 3.12 and 3.13 on Linux x86_64 with glibc 2.28 or later
-(manylinux_2_28). There is no wheel, and no source distribution to build from, for any
-other platform or Python version, so pip reports that it found no matching distribution.
-The wheel has no Python dependencies.
+Wheels are published for CPython 3.12 to 3.15 on:
+
+- Linux x86_64 with glibc 2.28 or later (manylinux_2_28)
+- Linux ARM64 with glibc 2.28 or later, experimental
+- macOS 11 or later on Apple Silicon, experimental
+- Windows x86_64, experimental
+
+There is no wheel, and no source distribution to build from, for any other platform or
+Python version, so `uv` or `pip` reports that no matching distribution was found. The wheel
+has no Python dependencies.
 
 ## From an API to finished tables
 
-The [quickstart](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/quickstart.md)
+The [quickstart](https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/quickstart.md)
 is one script with no input files and no other package. It fetches the raw JSON of the
 Fantasy Premier League API, which needs no key. The scores are nested three levels deep, and
 the gameweeks and names are in other responses. One recipe joins them and produces season
 totals and a rolling average for each player:
 
 ```sh
-curl -O https://raw.githubusercontent.com/andrew3stedall/iresiphi/v0.1.0/examples/quickstart/fpl.py
-python fpl.py
+curl -O https://raw.githubusercontent.com/andrew3stedall/iresiphi/v0.1.1/examples/quickstart/fpl.py
+uv run --with iresiphi fpl.py
 ```
 
 ## A smaller recipe
@@ -82,11 +96,11 @@ with rsp.run(saved, {
         print(row)
 ```
 
-[One recipe, every month's files](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/monthly-files.md)
+[One recipe, every month's files](https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/monthly-files.md)
 takes this further. It saves a recipe, runs it on two monthly deliveries,
 recovers from bad input, and reviews a change as a Git diff.
 
-## What 0.1.0 supports
+## What 0.1.1 supports
 
 - Sources: JSON (files with nested arrays and header fields, or bytes and parsed
   values held in memory), NDJSON, CSV, XLSX (by sheet name, position, named range, or
@@ -101,15 +115,15 @@ recovers from bad input, and reviews a change as a Git diff.
 - Authoring in Python. A TypeScript binding builds from source and compiles to the
   same recipes, but it is not published.
 
-The [support matrix](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/support.md)
+The [support matrix](https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/support.md)
 lists every supported, experimental and unsupported path, the resource limits, and
 how each claim is checked.
 
 ## Links
 
 - [Source and issues](https://github.com/andrew3stedall/iresiphi)
-- [Python developer reference](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/wiki/README.md)
-- [Authoring guide](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/authoring.md)
-- [Release notes](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/release/0.1.0/notes.md)
-- [License: Apache-2.0](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/LICENSE).
+- [Python developer reference](https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/wiki/README.md)
+- [Authoring guide](https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/authoring.md)
+- [Release notes](https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/release/0.1.1/notes.md)
+- [License: Apache-2.0](https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/LICENSE).
   The wheel includes third-party notices and a CycloneDX SBOM.

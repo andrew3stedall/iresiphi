@@ -1,0 +1,792 @@
+{
+  "candidate": [
+    {
+      "field_locations": {
+        "buyer": [
+          {
+            "bbox": [
+              "50.00",
+              "127.38",
+              "116.02",
+              "138.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "file": [],
+        "last_page": [],
+        "number": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 1
+          },
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "order": [
+          {
+            "bbox": [
+              "397.35",
+              "83.38",
+              "425.36",
+              "94.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [],
+        "total": [
+          {
+            "bbox": [
+              "460.00",
+              "291.38",
+              "506.70",
+              "302.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "229f5c39d799ea63f41448c55dc37637bff0883d467acc3f9656604de46d20a3",
+      "location": "page:1 document:1",
+      "source": "invoices"
+    },
+    {
+      "field_locations": {
+        "buyer": [
+          {
+            "bbox": [
+              "50.00",
+              "127.38",
+              "116.02",
+              "138.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "file": [],
+        "last_page": [],
+        "number": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 1
+          },
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "order": [
+          {
+            "bbox": [
+              "397.35",
+              "83.38",
+              "425.36",
+              "94.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [],
+        "total": [
+          {
+            "bbox": [
+              "460.00",
+              "291.38",
+              "506.70",
+              "302.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "229f5c39d799ea63f41448c55dc37637bff0883d467acc3f9656604de46d20a3",
+      "location": "page:1 document:1",
+      "source": "invoices"
+    },
+    {
+      "field_locations": {
+        "buyer": [
+          {
+            "bbox": [
+              "50.00",
+              "127.38",
+              "121.35",
+              "138.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "date": [
+          {
+            "bbox": [
+              "460.00",
+              "67.38",
+              "520.05",
+              "78.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "file": [],
+        "last_page": [],
+        "number": [
+          {
+            "bbox": [
+              "460.00",
+              "51.38",
+              "490.67",
+              "62.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ],
+        "order": [],
+        "page": [],
+        "total": [
+          {
+            "bbox": [
+              "460.00",
+              "291.38",
+              "490.02",
+              "302.48"
+            ],
+            "origin": "native",
+            "page": 3
+          }
+        ]
+      },
+      "fingerprint": "229f5c39d799ea63f41448c55dc37637bff0883d467acc3f9656604de46d20a3",
+      "location": "page:3 document:1",
+      "source": "invoices"
+    }
+  ],
+  "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"documents\",\"outputs\":[{\"aggregates\":[],\"anchor\":\"lines\",\"columns\":[{\"expr\":{\"field\":\"number\",\"op\":\"field\",\"path\":[\"lines_invoices\"],\"source\":\"invoices\"},\"name\":\"number\"},{\"expr\":{\"field\":\"date\",\"op\":\"field\",\"path\":[\"lines_invoices\"],\"source\":\"invoices\"},\"name\":\"date\"},{\"expr\":{\"field\":\"buyer\",\"op\":\"field\",\"path\":[\"lines_invoices\"],\"source\":\"invoices\"},\"name\":\"buyer\"},{\"expr\":{\"field\":\"order\",\"op\":\"field\",\"path\":[\"lines_invoices\"],\"source\":\"invoices\"},\"name\":\"order\"},{\"expr\":{\"field\":\"total\",\"op\":\"field\",\"path\":[\"lines_invoices\"],\"source\":\"invoices\"},\"name\":\"total\"},{\"expr\":{\"field\":\"item\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"item\"},{\"expr\":{\"field\":\"amount\",\"op\":\"field\",\"path\":[],\"source\":\"lines\"},\"name\":\"amount\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"found\"}],\"relationships\":[{\"cardinality\":\"many_to_one\",\"from\":\"lines\",\"from_keys\":[\"file\"],\"id\":\"lines_invoices\",\"range_keys\":[{\"bounds\":\"inclusive\",\"lower\":\"page\",\"upper\":\"last_page\",\"value\":\"page\"}],\"strict\":false,\"to\":\"invoices\",\"to_keys\":[\"file\"],\"validity\":null}],\"required_capabilities\":[],\"sources\":[{\"grain\":[\"file\",\"page\"],\"id\":\"invoices\",\"identity\":[\"file\",\"page\"],\"projection\":{\"array\":null,\"fields\":{\"buyer\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Bill to\"},\"date\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":false,\"path\":\"Invoice date\"},\"file\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"file\"},\"last_page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"last_page\"},\"number\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Invoice number\"},\"order\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":true,\"path\":\"Order\"},\"page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"page\"},\"total\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"Total due\"}}}},{\"grain\":[\"file\",\"page\",\"table\",\"row\"],\"id\":\"lines\",\"identity\":[\"file\",\"page\",\"table\",\"row\"],\"projection\":{\"array\":null,\"fields\":{\"amount\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"Amount\"},\"file\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"file\"},\"item\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Item\"},\"page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"page\"},\"row\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"row\"},\"table\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"table\"}}}}]}",
+  "contents": {
+    "adapter": "pdf",
+    "files": 1,
+    "labels": [
+      {
+        "found": 2,
+        "name": "Invoice date"
+      },
+      {
+        "found": 1,
+        "name": "Order"
+      }
+    ],
+    "pages": {
+      "content": {
+        "native_text": 3
+      },
+      "count": 3,
+      "groups": [
+        {
+          "content": "native_text",
+          "file": 1,
+          "first": 1,
+          "height_pt": "792.00",
+          "invisible_text": false,
+          "last": 3,
+          "rotation": 0,
+          "width_pt": "612.00"
+        }
+      ],
+      "invisible_text": 0
+    },
+    "tables": [
+      {
+        "columns": [
+          {
+            "blank": 0,
+            "distinct": 1,
+            "name": "file",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "page",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "last_page",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "Bill to",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "Total due",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "Invoice number",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ]
+          }
+        ],
+        "key": {
+          "blank": 0,
+          "columns": [
+            "file",
+            "page"
+          ],
+          "places": [],
+          "repeated": 0,
+          "unique": true
+        },
+        "notes": [
+          {
+            "code": "LABELS_PROPOSED",
+            "message": "labels are texts that can have a value beside or below them, and not all of them do",
+            "remediation": "Name a field as the label to read what is to the right of it. For a value below it, set it to \"below\" in labels of the binding."
+          },
+          {
+            "code": "ONLY_LABELS_WITH_COLON",
+            "message": "only labels with a colon after them are listed, as other texts can be data",
+            "remediation": "To see the others and the values, allow diagnostic_values in the policy."
+          }
+        ],
+        "rows": 2
+      }
+    ]
+  },
+  "contents_with_values": {
+    "adapter": "pdf",
+    "files": 1,
+    "labels": [
+      {
+        "found": 3,
+        "name": "Invoice number",
+        "right": "INV-7"
+      },
+      {
+        "found": 2,
+        "name": "Invoice date",
+        "right": "31/12/2026"
+      },
+      {
+        "found": 1,
+        "name": "Order",
+        "right": "PO-9"
+      },
+      {
+        "below": "Jane Citizen",
+        "found": 2,
+        "name": "Bill to"
+      },
+      {
+        "below": "7 Long street",
+        "found": 1,
+        "name": "Jane Citizen"
+      },
+      {
+        "below": "Total due within 30 days",
+        "found": 1,
+        "name": "Total due"
+      }
+    ],
+    "pages": {
+      "content": {
+        "native_text": 3
+      },
+      "count": 3,
+      "groups": [
+        {
+          "content": "native_text",
+          "file": 1,
+          "first": 1,
+          "height_pt": "792.00",
+          "invisible_text": false,
+          "last": 3,
+          "rotation": 0,
+          "width_pt": "612.00"
+        }
+      ],
+      "invisible_text": 0
+    },
+    "tables": [
+      {
+        "columns": [
+          {
+            "blank": 0,
+            "distinct": 1,
+            "name": "file",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "samples": [
+              "1"
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "page",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "samples": [
+              "1",
+              "3"
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "last_page",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "samples": [
+              "2",
+              "3"
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "Bill to",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ],
+            "samples": [
+              "Jane Citizen",
+              "Hilltop Stores"
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "Total due",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ],
+            "samples": [
+              "1,253.50",
+              "10.00"
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "Invoice number",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ],
+            "samples": [
+              "INV-7",
+              "INV-8"
+            ]
+          }
+        ],
+        "key": {
+          "blank": 0,
+          "columns": [
+            "file",
+            "page"
+          ],
+          "places": [],
+          "repeated": 0,
+          "unique": true
+        },
+        "notes": [
+          {
+            "code": "LABELS_PROPOSED",
+            "message": "labels are texts that can have a value beside or below them, and not all of them do",
+            "remediation": "Name a field as the label to read what is to the right of it. For a value below it, set it to \"below\" in labels of the binding."
+          }
+        ],
+        "rows": 2
+      }
+    ]
+  },
+  "rows": [
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "amount": {
+        "kind": "decimal",
+        "value": "1250.50"
+      },
+      "buyer": {
+        "kind": "string",
+        "value": "Jane Citizen"
+      },
+      "date": {
+        "kind": "date",
+        "value": "2026-12-31"
+      },
+      "item": {
+        "kind": "string",
+        "value": "Hex bolt"
+      },
+      "number": {
+        "kind": "string",
+        "value": "INV-7"
+      },
+      "order": {
+        "kind": "string",
+        "value": "PO-9"
+      },
+      "total": {
+        "kind": "decimal",
+        "value": "1253.50"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "amount": {
+        "kind": "decimal",
+        "value": "3.00"
+      },
+      "buyer": {
+        "kind": "string",
+        "value": "Jane Citizen"
+      },
+      "date": {
+        "kind": "date",
+        "value": "2026-12-31"
+      },
+      "item": {
+        "kind": "string",
+        "value": "Washer"
+      },
+      "number": {
+        "kind": "string",
+        "value": "INV-7"
+      },
+      "order": {
+        "kind": "string",
+        "value": "PO-9"
+      },
+      "total": {
+        "kind": "decimal",
+        "value": "1253.50"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "amount": {
+        "kind": "decimal",
+        "value": "10.00"
+      },
+      "buyer": {
+        "kind": "string",
+        "value": "Hilltop Stores"
+      },
+      "date": {
+        "kind": "date",
+        "value": "2027-01-01"
+      },
+      "item": {
+        "kind": "string",
+        "value": "Wall anchor"
+      },
+      "number": {
+        "kind": "string",
+        "value": "INV-8"
+      },
+      "order": {
+        "kind": "null"
+      },
+      "total": {
+        "kind": "decimal",
+        "value": "10.00"
+      }
+    }
+  ],
+  "settings": {
+    "date_format": "DD/MM/YYYY",
+    "field_bboxes": true,
+    "labels": {
+      "Bill to": {
+        "direction": "below",
+        "lines": 2,
+        "stop_at": "7"
+      },
+      "Total due": {
+        "box": [
+          300,
+          "420.5",
+          -2,
+          14
+        ],
+        "value_regex": "[0-9,.]+"
+      }
+    },
+    "mode": "document",
+    "number_format": {
+      "thousands": ","
+    },
+    "ocr": "never",
+    "outside_bbox": [
+      40,
+      195,
+      360,
+      245
+    ],
+    "starts_at": "Invoice number",
+    "units": "points"
+  },
+  "source": {
+    "formats": {
+      "date_format": {
+        "date": "DD/MM/YYYY"
+      },
+      "field_bboxes": true,
+      "labels": {
+        "Bill to": {
+          "direction": "below",
+          "lines": 2,
+          "stop_at": "7"
+        },
+        "Total due": {
+          "box": [
+            300,
+            "420.5",
+            -2,
+            14
+          ],
+          "value_regex": "[0-9,.]+"
+        }
+      },
+      "mode": "document",
+      "number_format": {
+        "file": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        },
+        "last_page": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        },
+        "page": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        },
+        "total": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        }
+      },
+      "ocr": "never",
+      "outside_bbox": [
+        40,
+        195,
+        360,
+        245
+      ],
+      "starts_at": "Invoice number",
+      "units": "points"
+    },
+    "labels": {
+      "Bill to": {
+        "found": 2,
+        "missing": 0,
+        "more_lines": 0,
+        "passed_over": 0,
+        "without_value": 0
+      },
+      "Invoice date": {
+        "found": 2,
+        "missing": 0,
+        "more_lines": 0,
+        "passed_over": 0,
+        "without_value": 0
+      },
+      "Invoice number": {
+        "found": 3,
+        "missing": 0,
+        "more_lines": 0,
+        "passed_over": 0,
+        "without_value": 0
+      },
+      "Order": {
+        "found": 1,
+        "missing": 1,
+        "more_lines": 0,
+        "passed_over": 0,
+        "without_value": 0
+      },
+      "Total due": {
+        "found": 2,
+        "missing": 0,
+        "more_lines": 0,
+        "passed_over": 1,
+        "without_value": 0
+      }
+    }
+  },
+  "without_starts_at": {
+    "code": "INVALID_PDF",
+    "message": "page 3: label Bill to has another value than on page 1",
+    "phase": "source",
+    "remediation": "Look at the pages. Leave out those that do not count with pages or crop, or say in labels of the binding which one does with take, such as \"first\". If each value starts a document of its own, name the label in starts_at."
+  }
+}

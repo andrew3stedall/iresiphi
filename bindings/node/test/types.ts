@@ -1,4 +1,4 @@
-import {Recipe, run, inspect, load, csv, json, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
+import {Recipe, run, inspect, load, csv, json, pdf, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
 async function example(document: string) {
   const recipe = new Recipe(document);
   const hash: string = recipe.hash;
@@ -43,6 +43,53 @@ async function files(recipe: Recipe) {
   csv(new Uint8Array());
   // @ts-expect-error a database is one file
   sqlite(['a.sqlite', 'b.sqlite'], {table: 'orders'});
+  const read = await run(recipe, {words: pdf('a.pdf', {mode: 'words', ocr: 'never', fieldBboxes: false})});
+  const place = read.evidence('candidate')[0].field_locations?.text?.[0];
+  if (place) { const page: bigint = place.page; const [left, , , bottom]: string[] = place.bbox; void [page, left, bottom, place.confidence?.length]; }
+  // @ts-expect-error text in scans is not recognized yet, so this has to be said
+  pdf('a.pdf', {mode: 'words'});
+  // @ts-expect-error text in scans is not recognized yet
+  pdf('a.pdf', {mode: 'words', ocr: 'auto'});
+  pdf('a.pdf', {mode: 'lines', ocr: 'never'});
+  pdf('a.pdf', {mode: 'blocks', ocr: 'never'});
+  // @ts-expect-error a page is no record
+  pdf('a.pdf', {mode: 'pages', ocr: 'never'});
+  // @ts-expect-error what is a record has to be said
+  pdf('a.pdf', {ocr: 'never'});
+  const pages = (await inspect(pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'normalized'}))).pages;
+  const scans: bigint | undefined = pages?.content.only_images;
+  const turned: boolean | undefined = pages?.groups.some(group => group.rotation === 90n && group.content === 'neither');
+  void [scans, turned];
+  // @ts-expect-error places are in points or parts of the page
+  pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'pixels'});
+  // @ts-expect-error there is no such setting
+  pdf('a.pdf', {mode: 'words', ocr: 'never', pages: 1});
+  pdf(['a.pdf'], {mode: 'words', ocr: 'never'});
+  const table = pdf('a.pdf', {mode: 'table', ocr: 'never', columns: ['Item', null], repeatedColumns: ['Item'], pages: [1, '3-'], crop: [0, 0, '99.5', 100], numberFormat: {thousands: ','}});
+  const drawn: bigint | undefined = (await inspect(table)).tables[0]?.drawn?.[0]?.page;
+  void drawn;
+  pdf('a.pdf', {mode: 'table', ocr: 'never', verticalStrategy: 'explicit', explicitVerticalLines: [50, '99.5'], horizontalStrategy: 'text', wrappedColumns: ['Item']});
+  pdf('a.pdf', {mode: 'table', ocr: 'never', continuation: 'same_columns', stopAt: {Item: {starts_with: 'Total'}}});
+  pdf('a.pdf', {mode: 'table', ocr: 'never', labels: {invoice: {text: 'Invoice number'}, date: 'right'}, startsAt: 'invoice', columns: {item: 'Item code'}});
+  // @ts-expect-error
+  pdf('a.pdf', {mode: 'table', ocr: 'never', columns: {item: null}});
+  const invoices = pdf('a.pdf', {mode: 'document', ocr: 'never', startsAt: 'Invoice', labels: {'Bill to': 'below', Total: {box: [0, 300, '-2.5', 14], valueRegex: '[0-9.]+', stopAt: 'AUD'}, Order: {text: ['Order', 'PO']}}, dateFormat: 'DD/MM/YYYY'});
+  const label: bigint | undefined = (await inspect(invoices)).labels?.[0]?.found;
+  void label;
+  // @ts-expect-error a value is not somewhere else
+  pdf('a.pdf', {mode: 'document', ocr: 'never', labels: {Total: 'up'}});
+  // @ts-expect-error a label is written one way or the other
+  pdf('a.pdf', {mode: 'document', ocr: 'never', labels: {Total: {text: 'Total', regex: 'Total'}}});
+  // @ts-expect-error only a document starts at a label
+  pdf('a.pdf', {mode: 'words', ocr: 'never', startsAt: 'Invoice'});
+  // @ts-expect-error tables are not joined by such a rule
+  pdf('a.pdf', {mode: 'table', ocr: 'never', continuation: 'always'});
+  // @ts-expect-error there is no such strategy
+  pdf('a.pdf', {mode: 'table', ocr: 'never', verticalStrategy: 'words'});
+  // @ts-expect-error only tables have a row of names
+  pdf('a.pdf', {mode: 'words', ocr: 'never', headerRow: 2});
+  // @ts-expect-error a box has four edges
+  pdf('a.pdf', {mode: 'table', ocr: 'never', crop: [0, 0, 100]});
   // @ts-expect-error rows are not left out by how a text ends
   csv('sales.csv', {leaveOut: {Invoice: {ends_with: 'x'}}});
   // @ts-expect-error a number format has no such rule

@@ -794,6 +794,7 @@ mod tests {
         }))
         .unwrap();
         let target = |territory: &str, goal: Option<&str>| Row {
+            field_locations: None,
             fields: [
                 (
                     "Territory".to_string(),

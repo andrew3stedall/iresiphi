@@ -461,6 +461,7 @@ fn with_detail_output(recipe: &mut Recipe) {
         filter: None,
         group_by: vec![],
         detail: true,
+        detail_relationship: Some("a_components".into()),
         aggregates: vec![],
         computed: vec![],
         complete: vec![],
@@ -504,13 +505,13 @@ fn components_are_a_separate_keyed_detail_output_with_parent_references() {
         json!({"supplier":"A","invoice":"A1","id":"1"})
     );
     let c4 = detail.iter().find(|r| text(&r["id"]) == "c4").unwrap();
-    let parent: Json = serde_json::from_str(text(&c4["_parent"])).unwrap();
-    assert_eq!(parent["relationship"], "b_components");
+    assert_eq!(c4["_parent"], Value::Null);
+    assert_eq!(text(&c4["_status"]), "unmatched");
     // The orphan stays visible as detail without a parent; it is not a new line.
     let c5 = detail.iter().find(|r| text(&r["id"]) == "c5").unwrap();
     assert_eq!(c5["_parent"], Value::Null);
     assert_eq!(text(&c5["_status"]), "unmatched");
-    assert_eq!(diagnostic(&report, "ORPHAN_DETAIL").affected_count, Some(1));
+    assert_eq!(diagnostic(&report, "ORPHAN_DETAIL").affected_count, Some(2));
     // Detail outputs are not comparison lines and carry no totals.
     assert!(
         report.manifest["totals"]["by_output"]
@@ -529,6 +530,17 @@ fn detail_outputs_require_a_declared_one_to_many_parent() {
     let (mut recipe, _, _) = fixture(root.path());
     with_detail_output(&mut recipe);
     assert_eq!(static_code(&recipe), "valid");
+    recipe.outputs.last_mut().unwrap().detail_relationship = None;
+    assert_eq!(static_code(&recipe), "INVALID_DETAIL");
+    recipe.relationships.retain(|rel| rel.id != "b_components");
+    recipe.outputs.retain(|out| out.id != "b_review");
+    assert_eq!(static_code(&recipe), "valid");
+    assert!(
+        !recipe
+            .canonical_json()
+            .unwrap()
+            .contains("detail_relationship")
+    );
     recipe.outputs.last_mut().unwrap().anchor = "mapping".into();
     for column in &mut recipe.outputs.last_mut().unwrap().columns {
         if let Expr::Field { source, .. } = &mut column.expr {

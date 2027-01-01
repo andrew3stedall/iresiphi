@@ -12,15 +12,18 @@ release prints.
 
 ## Run it
 
-[Install the package](quickstart.md#install) first. Then, from the root of a checkout:
+With [uv](https://docs.astral.sh/uv/), run [`examples/quickstart/quickstart.py`](../examples/quickstart/quickstart.py)
+directly — its inline script metadata installs `iresiphi` from PyPI:
 
 ```sh
-.venv/bin/python examples/quickstart/quickstart.py work
+uv run examples/quickstart/quickstart.py work
 ```
 
-With a release wheel, copy the script from the release's source instead. The script creates
-`work` and writes everything there. If `git` is installed, the script also keeps the
-saved recipe in a Git repository, so you can see how a change looks in review.
+Outside a checkout, copy `quickstart.py` and run `uv run quickstart.py work`. If you already
+[installed the package](quickstart.md#install) in a virtual environment, run
+`.venv/bin/python examples/quickstart/quickstart.py work` instead. The script creates `work`
+and writes everything there. If `git` is installed, the script also keeps the saved recipe in
+a Git repository, so you can see how a change looks in review.
 
 ## The files
 

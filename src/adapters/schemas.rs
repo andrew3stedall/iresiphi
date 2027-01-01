@@ -81,6 +81,13 @@ pub fn inspect_schemas_with_cancel(
                 "Snowflake requires the snowflake build feature",
             )));
         }
+        if binding.adapter == Adapter::Pdf {
+            let subject = |e| tag_source(e, &source.id).with_check("source_schema");
+            check_settings(binding).map_err(subject)?;
+            let settings = super::pdf_settings::pdf_settings(binding).map_err(subject)?;
+            super::pdf_settings::pdf_fields(source, binding, &settings).map_err(subject)?;
+            continue;
+        }
         if binding.adapter == Adapter::Postgres {
             let subject = |e| tag_source(e, &source.id).with_check("source_schema");
             check_settings(binding).map_err(subject)?;
@@ -167,6 +174,7 @@ fn inspect_schema(
         Adapter::Arrow | Adapter::Parquet => {
             super::columnar::inspect_schema(source, binding, &read()?, &policy.limits, cancel)
         }
+        Adapter::Pdf => unreachable!("what a PDF has is known without its file"),
         Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake => Err(err(
             "UNSUPPORTED_CAPABILITY",
             "a database table is compared through its connector",
@@ -199,13 +207,8 @@ pub(super) fn missing_column<'h>(
     headers: impl IntoIterator<Item = &'h str>,
     policy: &Policy,
 ) -> Error {
-    let read: BTreeSet<&str> = source
-        .projection
-        .fields
-        .values()
-        .map(|f| f.path.strip_prefix('/').unwrap_or(&f.path))
-        .collect();
-    let unread: Vec<&str> = headers.into_iter().filter(|h| !read.contains(h)).collect();
+    let unread: Vec<_> =
+        unread_headers(Adapter::Csv, source, headers, std::iter::empty()).collect();
     let field = match name == path {
         true => String::new(),
         false => format!(" for field {name}"),
@@ -233,9 +236,81 @@ pub(super) fn missing_column<'h>(
             unread
                 .iter()
                 .take(CANDIDATES)
-                .map(|h| serde_json::Value::String((*h).to_owned()))
+                .map(|name| serde_json::Value::String((*name).to_owned()))
                 .collect(),
         )
+}
+
+/// Headers that neither the projection nor a binding's record filter uses.
+pub(super) fn unread_headers<'h>(
+    adapter: Adapter,
+    source: &Source,
+    headers: impl IntoIterator<Item = &'h str>,
+    filter: impl IntoIterator<Item = &'h str>,
+) -> impl Iterator<Item = &'h str> {
+    let read: BTreeSet<String> = source
+        .projection
+        .fields
+        .values()
+        .map(|field| crate::placement::column(adapter, field).to_owned())
+        .collect();
+    let filter: BTreeSet<_> = filter.into_iter().collect();
+    headers
+        .into_iter()
+        .filter(move |name| !read.contains(*name) && !filter.contains(name))
+}
+
+/// Limit memory held by files with many different JSON keys or very long headings.
+/// Keep the same names whether one reader sees all of them or several merge their sets.
+#[derive(Clone, Default)]
+pub(super) struct UnreadNames {
+    names: BTreeSet<String>,
+    truncated: bool,
+}
+
+impl UnreadNames {
+    pub(super) fn insert(&mut self, name: &str) {
+        const MAX_NAMES: usize = 1024;
+        const MAX_NAME_BYTES: usize = 256;
+        if name.len() > MAX_NAME_BYTES {
+            self.truncated = true;
+        } else if self.names.len() < MAX_NAMES {
+            if !self.names.contains(name) {
+                self.names.insert(name.to_owned());
+            }
+        } else if !self.names.contains(name) {
+            self.truncated = true;
+            if self.names.last().is_some_and(|last| name < last.as_str()) {
+                self.names.pop_last();
+                self.names.insert(name.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        self.truncated |= other.truncated;
+        for name in &other.names {
+            self.insert(name);
+        }
+    }
+
+    pub(super) fn report(self, diagnostic_values: bool) -> super::UnreadColumns {
+        super::UnreadColumns {
+            count: self.names.len(),
+            names: diagnostic_values.then(|| self.names.into_iter().collect()),
+            truncated: self.truncated,
+        }
+    }
+}
+
+impl<'a> FromIterator<&'a str> for UnreadNames {
+    fn from_iter<T: IntoIterator<Item = &'a str>>(iter: T) -> Self {
+        let mut names = Self::default();
+        for name in iter {
+            names.insert(name);
+        }
+        names
+    }
 }
 
 /// Check that the header record names every declared column once.

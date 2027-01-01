@@ -7,7 +7,8 @@ reader would follow it:
 * a ```python signature``` block is compared with the installed package;
 * every other ```python``` block runs, and prints the ```text``` block that follows it.
 
-On the other pages listed here, only blocks followed by their output run.
+On the other pages listed here, only blocks followed by their output run. A PDF that a page
+links to is in the directory too.
 """
 import ast
 import contextlib
@@ -15,6 +16,7 @@ import inspect
 import io
 import os
 import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,7 +25,9 @@ import iresiphi as rsp
 
 DOCS = Path(__file__).resolve().parents[1]
 WRITING = sorted((DOCS / "docs" / "wiki" / "writing").glob("*.md"))
-GUIDES = [DOCS / "docs" / "authoring.md", DOCS / "docs" / "wiki" / "README.md"]
+GUIDES = [DOCS / "docs" / "authoring.md", DOCS / "docs" / "wiki" / "README.md",
+          DOCS / "docs" / "wiki" / "builders" / "runtime-bindings-policy.md"]
+PDF_LINK = re.compile(r"\]\(([^)]+\.pdf)\)")
 BLOCK = re.compile(r"^```(\w+)(?: ([^\n]+))?\n(.*?)^```$", re.M | re.S)
 
 
@@ -44,6 +48,8 @@ class Reference(unittest.TestCase):
         ran = 0
         here = os.getcwd()
         with tempfile.TemporaryDirectory() as directory:
+            for link in PDF_LINK.findall(page.read_text(encoding="utf-8")):
+                shutil.copy((page.parent / link).resolve(), directory)
             os.chdir(directory)
             try:
                 for (language, word, text, line), after in zip(listed, [*listed[1:], (None,) * 4]):
@@ -72,8 +78,8 @@ class Reference(unittest.TestCase):
             self.assertTrue(self.follow(page, only_with_output=True), page.name)
 
     def test_every_signature_is_the_one_the_package_has(self):
-        described = set()
-        for page in WRITING:
+        described = set()  # in the reference; a guide describes its own helpers
+        for page in [*WRITING, *GUIDES]:
             for language, word, text, line in blocks(page):
                 if (language, word) != ("python", "signature"):
                     continue
@@ -86,7 +92,8 @@ class Reference(unittest.TestCase):
                     written = eval(f"lambda {arguments.removesuffix(')')}: None")
                     with self.subTest(page=page.name, line=line, signature=signature):
                         self.assertEqual(parameters(written), parameters(function))
-                    described.add(called.split(".", 1)[1])
+                    if page in WRITING:
+                        described.add(called.split(".", 1)[1])
         # Everything a recipe is written with has an entry.
         authored = {name for name in rsp.__all__ if getattr(getattr(rsp, name), "__module__", "") == "iresiphi.authoring"}
         methods = {name for name, value in vars(rsp.Expr).items()

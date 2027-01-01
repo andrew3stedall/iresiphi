@@ -563,6 +563,8 @@ pub(super) struct NumberFormat {
     /// Text that may stand before or after the number, such as `$`. It is left out of the
     /// value, and means nothing here.
     pub(super) symbol: Option<String>,
+    /// A percent suffix scales a value by one hundredth.
+    pub(super) percent: bool,
     pub(super) negative: Negative,
 }
 
@@ -572,9 +574,9 @@ impl NumberFormat {
             "expected rules such as {\"thousands\": \",\", \"symbol\": \"$\"}".to_owned()
         })?;
         for key in rules.keys() {
-            if !["thousands", "decimal", "symbol", "negative"].contains(&key.as_str()) {
+            if !["thousands", "decimal", "symbol", "negative", "percent"].contains(&key.as_str()) {
                 return Err(format!(
-                    "there is no rule {key}; the rules are thousands, decimal, symbol and negative"
+                    "there is no rule {key}; the rules are thousands, decimal, symbol, negative and percent"
                 ));
             }
         }
@@ -605,6 +607,12 @@ impl NumberFormat {
             ));
         }
         let symbol = text("symbol")?.map(str::to_owned);
+        let percent = match text("percent")? {
+            None => false,
+            Some("fraction") if symbol.is_none() => true,
+            Some("fraction") => return Err("percent and symbol cannot be combined".into()),
+            Some(_) => return Err("percent must be fraction".into()),
+        };
         let confusing = |c: char| c.is_ascii_digit() || "+-()".contains(c);
         if let Some(symbol) = &symbol
             && (symbol.trim() != symbol
@@ -628,13 +636,18 @@ impl NumberFormat {
             thousands,
             decimal,
             symbol,
+            percent,
             negative,
         })
     }
 
     fn describe(&self) -> Json {
-        json!({"thousands": self.thousands, "decimal": self.decimal, "symbol": self.symbol,
-            "negative": self.negative.name()})
+        let mut described = json!({"thousands": self.thousands, "decimal": self.decimal, "symbol": self.symbol,
+            "negative": self.negative.name()});
+        if self.percent {
+            described["percent"] = "fraction".into();
+        }
+        described
     }
 
     /// The setting that declares this format, without the rules that go unsaid.
@@ -649,20 +662,32 @@ impl NumberFormat {
         if let Some(symbol) = &self.symbol {
             rules.insert("symbol".into(), symbol.as_str().into());
         }
+        if self.percent {
+            rules.insert("percent".into(), "fraction".into());
+        }
         if self.negative != Negative::Minus {
             rules.insert("negative".into(), self.negative.name().into());
         }
         rules.into()
     }
 
-    /// The number `text` says, written `-1234.50`. Its digits are as many as in `text`.
+    /// The number `text` says, written with a decimal point and an optional leading minus.
     /// None when it is not written this way.
     pub(super) fn read(&self, text: &str) -> Option<String> {
         let mut symbol = self.symbol.as_deref();
         let mut negative = None;
+        let mut percentage = false;
         let mut rest = trim(text);
         // A sign, a symbol and brackets come in any order around the digits, once each.
         loop {
+            if self.percent
+                && !percentage
+                && let Some(inner) = rest.strip_suffix('%')
+            {
+                percentage = true;
+                rest = trim(inner);
+                continue;
+            }
             let without_symbol = symbol.and_then(|symbol| {
                 rest.strip_prefix(symbol)
                     .or_else(|| rest.strip_suffix(symbol))
@@ -723,11 +748,22 @@ impl NumberFormat {
         } else {
             return None;
         }
+        if percentage {
+            let whole_start = usize::from(negative == Some(true));
+            let digits = plain.len() - whole_start;
+            if digits <= 2 {
+                plain.insert_str(whole_start, if digits == 1 { "0.0" } else { "0." });
+            } else {
+                plain.insert(plain.len() - 2, '.');
+            }
+        }
         if let Some(fraction) = fraction {
             if !digits(fraction) {
                 return None;
             }
-            plain.push('.');
+            if !percentage {
+                plain.push('.');
+            }
             plain.push_str(fraction);
         }
         Some(plain)
@@ -755,6 +791,9 @@ impl NumberFormat {
         if !whole {
             text.push(self.decimal);
             text.push_str("50");
+        }
+        if self.percent && !whole {
+            text.push('%');
         }
         text
     }

@@ -51,6 +51,20 @@ fn csv(settings: Json, key: &[&str], text: &str) -> Json {
     Files::new().report("csv", settings, key, &[text.as_bytes()])["tables"][0].clone()
 }
 
+/// A database in cloud storage has no journal to look for, so it is asked for as any other
+/// object: the error names the setting that permits it.
+#[test]
+fn a_database_in_cloud_storage_is_not_taken_for_a_local_file() {
+    let files = Files::new();
+    let binding = json!({"path": "s3://bucket/items.db", "adapter": "sqlite", "settings": {}});
+    let binding: Binding = serde_json::from_value(binding).unwrap();
+    let error = files.contents(&binding, &[]).err().unwrap();
+    assert!(
+        format!("{error:?}").contains("allowed_read_uris"),
+        "{error:?}"
+    );
+}
+
 fn codes(table: &Json) -> Vec<&str> {
     let notes = table["notes"].as_array().unwrap();
     notes
@@ -91,6 +105,16 @@ fn column(values: &[&str]) -> Vec<String> {
     let mut found = reads_as(&csv(json!({}), &[], &format!("v\n{lines}")), "v");
     assert_eq!(found.pop().as_deref(), Some("string"));
     found
+}
+
+#[test]
+fn inspect_suggests_fractional_percentages_and_reports_mixed_values() {
+    let table = csv(json!({}), &[], "rate\n12.5%\n0.05\n");
+    assert_eq!(
+        table["columns"][0]["reads_as"][0]["number_format"],
+        json!({"percent":"fraction"})
+    );
+    assert_eq!(codes(&table), ["MIXED_PERCENTAGES"]);
 }
 
 #[test]
@@ -148,9 +172,9 @@ fn every_format_that_fits_is_reported_and_none_is_chosen() {
         (
             &["1,234", "5,678"],
             &[
-                "decimal number_format={\"decimal\":\",\"}",
                 "int64 number_format={\"thousands\":\",\"}",
                 "decimal number_format={\"thousands\":\",\"}",
+                "decimal number_format={\"decimal\":\",\"}",
             ],
         ),
         (
@@ -208,6 +232,98 @@ fn a_declared_format_is_tried_first() {
         reads_as(&table, "score")[0],
         "int64 number_format={\"symbol\":\"pts\"}"
     );
+}
+
+/// A comma before three digits marks thousands or decimals. Both are reported, with a note,
+/// until a value or the binding shows which it is.
+#[test]
+fn a_comma_that_can_mark_thousands_or_decimals_is_noted() {
+    let file = |values: &[&str]| {
+        let lines = (1..).zip(values).map(|(id, v)| format!("{id},\"{v}\"\n"));
+        format!("id,price\n{}", lines.collect::<String>())
+    };
+    let whole = file(&["250", "1,250", "12,500", "900"]);
+    let table = csv(json!({}), &[], &whole);
+    assert_eq!(codes(&table), ["AMBIGUOUS_NUMBER"]);
+    let note = &table["notes"][0];
+    assert_eq!(note["places"], json!(["record:3", "record:4"]));
+    assert!(!note.to_string().contains("250"), "{note}");
+
+    // Whoever takes the first reading gets whole prices.
+    let first = &table["columns"][1]["reads_as"][0];
+    let settings = json!({"number_format": {"amount": first["number_format"]}});
+    let files = Files::new();
+    let amounts = whole.replace("price", "amount");
+    let binding = files.binding("csv", settings, &[amounts.as_bytes()]);
+    let rows = json!(read(&files, &binding).unwrap());
+    let read: Vec<_> = (0..4).map(|at| &rows[at][1]["value"]).collect();
+    assert_eq!(read, ["250", "1250", "12500", "900"]);
+
+    // The same symbol goes with both, and a few odd values change nothing.
+    let mut values = vec!["$1,250"; 9];
+    values.push("unknown");
+    let table = csv(json!({}), &[], &file(&values));
+    assert_eq!(codes(&table), ["AMBIGUOUS_NUMBER"]);
+    assert_eq!(table["notes"][0]["places"].as_array().unwrap().len(), 5);
+    let nearly = &table["columns"][1]["nearly"]["number_format"];
+    assert_eq!(nearly, &json!({"thousands": ",", "symbol": "$"}));
+
+    for (values, first) in [
+        (&["1,250", "12,5"][..], json!({"decimal": ","})),
+        (&["1,250", "0,125"], json!({"decimal": ","})),
+        (&["1,250", "3.50"], json!({"thousands": ","})),
+        (&["1,250", "1,250,000"], json!({"thousands": ","})),
+        (
+            &["1,250", "1 250"],
+            json!({"thousands": " ", "decimal": ","}),
+        ),
+        (&["250", "900"], Json::Null),
+        (&["1,250", "x", "y"], Json::Null),
+        (&["1,250", "007"], Json::Null),
+    ] {
+        let table = csv(json!({}), &[], &file(values));
+        assert!(codes(&table).is_empty(), "{values:?}");
+        let found = &table["columns"][1]["reads_as"][0]["number_format"];
+        assert_eq!(found, &first, "{values:?}");
+    }
+    // A format that is declared for another field does not say what this column means.
+    for format in [
+        json!({"thousands": ","}),
+        json!({"decimal": ","}),
+        json!({"thousands": ".", "decimal": ","}),
+    ] {
+        let table = csv(json!({"number_format": {"weight": format}}), &[], &whole);
+        assert_eq!(codes(&table), ["AMBIGUOUS_NUMBER"], "{format}");
+        let first = &table["columns"][1]["reads_as"][0]["number_format"];
+        assert_eq!(first, &json!({"thousands": ","}), "{format}");
+    }
+    // One for the file or for a field with the name of the column does, and comes first.
+    for format in [json!({"thousands": ","}), json!({"decimal": ","})] {
+        let other = json!({"thousands": " "});
+        for declared in [format.clone(), json!({"price": format, "area": other})] {
+            let table = csv(json!({"number_format": declared}), &[], &whole);
+            assert!(codes(&table).is_empty(), "{declared}");
+            assert_eq!(table["columns"][1]["reads_as"][0]["number_format"], format);
+        }
+    }
+    // The column of a JSON file is a pointer.
+    let settings = json!({"number_format": {"price": {"decimal": ","}}});
+    let text = br#"[{"price": "1,250", "area": "3,125"}]"#;
+    let table = Files::new().report("json", settings, &[], &[text])["tables"][0].clone();
+    assert_eq!(codes(&table), ["AMBIGUOUS_NUMBER"]);
+    assert!(table["notes"][0].to_string().contains("area"));
+    // But not when it does not read the values.
+    for (format, values) in [
+        (json!({"symbol": "$"}), ["$1,250", "$12,500"]),
+        (json!({"negative": "brackets"}), ["1,250", "12,500"]),
+    ] {
+        for declared in [format.clone(), json!({"price": format})] {
+            let table = csv(json!({"number_format": declared}), &[], &file(&values));
+            assert_eq!(codes(&table), ["AMBIGUOUS_NUMBER"], "{declared}");
+            let first = &table["columns"][1]["reads_as"][0]["number_format"];
+            assert_eq!(first["thousands"], ",", "{declared}");
+        }
+    }
 }
 
 #[test]

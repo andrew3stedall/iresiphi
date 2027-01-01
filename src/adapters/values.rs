@@ -175,6 +175,7 @@ pub(crate) fn blank_row(names: &crate::record::FieldNames, reference: &SourceRef
         // Allocated on the first original.
         raw: crate::record::FieldMap::empty(names.clone()),
         reference: reference.clone(),
+        field_locations: None,
     }
 }
 

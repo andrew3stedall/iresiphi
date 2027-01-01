@@ -24,14 +24,23 @@ python3 scripts/generate_nested_store_invoice_fixture.py \
   examples/store-invoice-500k examples/store-invoice-500k-json
 ```
 
-Then run the recipe. To run it on another file of the same shape, change only
-the bindings.
+Then run the recipe from Python (using `uv run` to fetch `iresiphi` from PyPI) or Rust.
+To run it on another file of the same shape, change only the bindings.
+
+```sh
+fixture="$PWD/examples/store-invoice-500k-json"
+uv run examples/run.py \
+  examples/nested_invoices.iresiphi "$fixture/bindings.json" \
+  "$fixture/policy.json" "$fixture/run"
+```
+
+Or from Rust:
 
 ```sh
 fixture="$PWD/examples/store-invoice-500k-json"
 cargo run --release --example run -- \
   examples/nested_invoices.iresiphi "$fixture/bindings.json" \
-  "$fixture/policy.json" "$fixture/run"
+  "$fixture/policy.json" "$fixture/run-rs"
 ```
 
 [Timings and totals](../../docs/measurements/nested-invoices.md) for this

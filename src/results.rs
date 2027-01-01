@@ -186,6 +186,8 @@ pub(crate) enum Encoded {
     Record {
         kind: Record,
         bytes: usize,
+        /// The memory it takes while it is kept.
+        held: usize,
         record: serde_json::Value,
     },
     /// The next line of its table's text in the encoder.
@@ -197,12 +199,67 @@ pub(crate) enum Encoded {
 }
 
 impl Encoded {
-    /// Its serialized size, which counts toward `limits.output_bytes`.
-    pub(crate) fn bytes(&self) -> usize {
-        match self {
-            Self::Record { bytes, .. } | Self::Text { bytes, .. } => *bytes,
+    /// What it counts toward the budgets.
+    pub(crate) fn spent(&self) -> Spent {
+        match *self {
+            Self::Record { bytes, held, .. } => Spent { bytes, held },
+            Self::Text { bytes, .. } => Spent { bytes, held: 0 },
         }
     }
+}
+
+/// What rows and evidence records count toward the budgets of a run.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Spent {
+    /// Their serialized size.
+    pub(crate) bytes: usize,
+    /// The memory of those that a memory result keeps.
+    pub(crate) held: usize,
+}
+impl Spent {
+    pub(crate) fn and(self, more: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_add(more.bytes),
+            held: self.held.saturating_add(more.held),
+        }
+    }
+    pub(crate) fn exceeds(self, limits: Self) -> bool {
+        self.bytes > limits.bytes || self.held > limits.held
+    }
+}
+
+/// About how much memory a kept record takes: an object of a few fields takes many times
+/// its serialized size. Counts what each value allocates, and a word or two for each
+/// allocation.
+fn held_bytes(record: &serde_json::Value) -> usize {
+    use serde_json::Value as Json;
+    const ALLOCATION: usize = 16;
+    /// A node of a map has room for eleven entries, and is about half full when they
+    /// were added in order.
+    const NODE: usize = 11 * (size_of::<String>() + size_of::<Json>()) + ALLOCATION;
+    const ENTRIES: usize = 6;
+    fn text(text: &str) -> usize {
+        text.len() + ALLOCATION
+    }
+    fn allocated(value: &Json) -> usize {
+        match value {
+            Json::Null | Json::Bool(_) => 0,
+            Json::Number(number) => text(number.as_str()),
+            Json::String(string) => text(string),
+            Json::Array(items) => {
+                let own = items.capacity() * size_of::<Json>() + ALLOCATION;
+                own + items.iter().map(allocated).sum::<usize>()
+            }
+            Json::Object(fields) => {
+                let own = fields.len().div_ceil(ENTRIES) * NODE;
+                let entries = fields.iter();
+                own + entries
+                    .map(|(name, value)| text(name) + allocated(value))
+                    .sum::<usize>()
+            }
+        }
+    }
+    size_of::<Json>() + allocated(record)
 }
 
 /// Rows of an output that follow each other, as the text of their lines.
@@ -246,6 +303,7 @@ impl Encoder {
             return Ok(Encoded::Record {
                 kind,
                 bytes: size(&record)?,
+                held: held_bytes(&record),
                 record,
             });
         }
@@ -279,24 +337,31 @@ pub(crate) struct Results<'r> {
     rows: &'r mut dyn Rows,
     tables: BTreeMap<String, Items>,
     records: [Items; Record::COUNT],
-    /// Serialized bytes of every item so far; the exact total adds only structure.
-    items: usize,
-    limit: usize,
+    /// Every item so far. The exact serialized total adds only structure.
+    spent: Spent,
+    limits: Spent,
     candidate_pairs: usize,
 }
 impl<'r> Results<'r> {
     pub(crate) fn new(rows: &'r mut dyn Rows, policy: &Policy) -> Self {
-        let limit = if rows.retains() {
-            policy.limits.output_bytes.min(policy.limits.retained_bytes)
+        let (output, retained) = (policy.limits.output_bytes, policy.limits.retained_bytes);
+        let limits = if rows.retains() {
+            Spent {
+                bytes: output.min(retained),
+                held: retained,
+            }
         } else {
-            policy.limits.output_bytes
+            Spent {
+                bytes: output,
+                held: usize::MAX,
+            }
         };
         Self {
             rows,
             tables: BTreeMap::new(),
             records: [Items::default(); Record::COUNT],
-            items: 0,
-            limit,
+            spent: Spent::default(),
+            limits,
             candidate_pairs: policy.limits.candidate_pairs,
         }
     }
@@ -307,15 +372,26 @@ impl<'r> Results<'r> {
         self.tables.entry(table.to_owned()).or_default();
         self.rows.begin(table)
     }
-    fn add(&mut self, bytes: usize) -> Result<()> {
-        self.items += bytes;
+    fn add(&mut self, spent: Spent) -> Result<()> {
+        self.spent = self.spent.and(spent);
         self.room_for(0)
     }
     /// Fail if `bytes` more of rows or records would exceed the budget, so that a large
     /// record can stop before it is whole.
     pub(crate) fn room_for(&self, bytes: usize) -> Result<()> {
-        if self.items.saturating_add(bytes) > self.limit {
-            return Err(self.over(format!("more than {}", self.limit)));
+        if self.spent.bytes.saturating_add(bytes) > self.limits.bytes {
+            return Err(self.over(format!("more than {}", self.limits.bytes)));
+        }
+        if self.spent.held > self.limits.held {
+            let mut error = crate::engine::evidence_budget(format!(
+                "results and evidence kept in memory take more than limits.retained_bytes ({})",
+                self.limits.held
+            ))
+            .with_loosening(
+                "Raise limits.retained_bytes, or write the run to a destination, which keeps no evidence in memory.",
+            );
+            error.phase = Phase::Delivery;
+            return Err(error);
         }
         Ok(())
     }
@@ -332,7 +408,7 @@ impl<'r> Results<'r> {
         self.rows.columns(table)
     }
     fn count_rows(&mut self, table: &str, count: usize, bytes: usize) -> Result<()> {
-        self.add(bytes)?;
+        self.add(Spent { bytes, held: bytes })?;
         match self.tables.get_mut(table) {
             Some(items) => {
                 items.count += count;
@@ -362,7 +438,9 @@ impl<'r> Results<'r> {
         })
     }
     pub(crate) fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
-        self.count_record(kind, size(&record)?)?;
+        let bytes = size(&record)?;
+        let held = held_bytes(&record);
+        self.count_record(kind, Spent { bytes, held })?;
         self.rows.record(kind, record)
     }
     /// Count each record in line order and pass it to the destination. Those of a bundle
@@ -373,21 +451,17 @@ impl<'r> Results<'r> {
         encoder: &Encoder,
     ) -> Result<()> {
         for record in records {
-            match record? {
-                Encoded::Record {
-                    kind,
-                    bytes,
-                    record,
-                } => {
-                    self.count_record(kind, bytes)?;
+            let record = record?;
+            let spent = record.spent();
+            match record {
+                Encoded::Record { kind, record, .. } => {
+                    self.count_record(kind, spent)?;
                     self.rows.record(kind, record)?;
                 }
                 Encoded::Text {
-                    kind,
-                    bytes,
-                    csv_bytes,
+                    kind, csv_bytes, ..
                 } => {
-                    self.count_record(kind, bytes)?;
+                    self.count_record(kind, spent)?;
                     self.rows.charge_evidence_bytes(csv_bytes)?;
                 }
             }
@@ -401,11 +475,11 @@ impl<'r> Results<'r> {
         Ok(())
     }
 
-    fn count_record(&mut self, kind: Record, bytes: usize) -> Result<()> {
-        self.add(bytes)?;
+    fn count_record(&mut self, kind: Record, spent: Spent) -> Result<()> {
+        self.add(spent)?;
         let items = &mut self.records[kind.index()];
         items.count += 1;
-        items.bytes += bytes;
+        items.bytes += spent.bytes;
         let pairs = self.count(Record::Candidate) + self.count(Record::Detail);
         if pairs > self.candidate_pairs {
             return Err(crate::engine::evidence_budget(format!(
@@ -415,9 +489,9 @@ impl<'r> Results<'r> {
         }
         Ok(())
     }
-    /// The limit on the serialized bytes of every item, and those so far.
-    pub(crate) fn budget(&self) -> (usize, usize) {
-        (self.limit, self.items)
+    /// What every item may take, and what those so far do.
+    pub(crate) fn budget(&self) -> (Spent, Spent) {
+        (self.limits, self.spent)
     }
     pub(crate) fn count(&self, kind: Record) -> usize {
         self.records[kind.index()].count
@@ -456,7 +530,7 @@ impl<'r> Results<'r> {
     /// The exact size, once every row has passed; fails if it exceeds the budget.
     pub(crate) fn finish(&self) -> Result<usize> {
         let bytes = self.bytes();
-        if bytes > self.limit {
+        if bytes > self.limits.bytes {
             return Err(self.over(bytes.to_string()));
         }
         Ok(bytes)

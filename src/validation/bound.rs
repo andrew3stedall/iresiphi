@@ -8,6 +8,7 @@ use crate::engine::RunStatus;
 use crate::model::*;
 use crate::names::names;
 use serde_json::{Value as Json, json};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -33,6 +34,19 @@ pub(crate) fn check_files_have_sources(recipe: &Recipe, bindings: &Bindings) -> 
     ))
 }
 
+/// `recipe` as `bindings` make it. The labels of a document that these repeat on the rows of its
+/// tables may not be added up either, which the recipe by itself does not say. Its hash is still
+/// that of the recipe as written.
+pub(crate) fn as_bound<'r>(recipe: &'r Recipe, bindings: &Bindings) -> Result<Cow<'r, Recipe>> {
+    let bound = crate::adapters::with_repeated_labels(recipe, bindings)?;
+    if let Cow::Owned(own) = &bound
+        && let Some(error) = validate(own).error()
+    {
+        return Err(error);
+    }
+    Ok(bound)
+}
+
 /// Whether the files, the limits and the policy let a run start. With `inspect` it
 /// looks at the files' metadata too, and at the directory for temporary files.
 fn bound_feasibility(
@@ -49,6 +63,14 @@ fn bound_feasibility(
                 "MISSING_BINDING",
                 format!("missing binding {}", source.id),
             ));
+        }
+    }
+    // What a PDF binding says does not depend on the file or on what the policy allows.
+    for source in &recipe.sources {
+        let binding = &bindings[&source.id];
+        if binding.adapter == Adapter::Pdf {
+            crate::adapters::check_pdf_binding(binding)
+                .map_err(|e| e.with_subject(format!("source:{}", source.id)))?;
         }
     }
     let needs_local_roots = recipe.sources.iter().any(|source| {
@@ -71,7 +93,8 @@ fn bound_feasibility(
     for source in &recipe.sources {
         let binding = &bindings[&source.id];
         check_binding(binding, policy)?;
-        if inspect {
+        // The size of a PDF is the only thing that is known of it without reading its pages.
+        if inspect || binding.adapter == Adapter::Pdf {
             if crate::access::database_target_of(binding).is_some() {
                 continue;
             }
@@ -147,6 +170,10 @@ fn check_file(source: &str, path: &Path, policy: &Policy, adapter: Adapter) -> R
     let mut current = PathBuf::new();
     for part in path.components() {
         current.push(part.as_os_str());
+        // A Windows drive by itself is not a file that can be looked up.
+        if matches!(part, std::path::Component::Prefix(_)) {
+            continue;
+        }
         let metadata = std::fs::symlink_metadata(&current).map_err(|e| unreadable(&e, source))?;
         if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
             return Err(error("POLICY_DENIED", "source path contains symlink"));
@@ -211,9 +238,11 @@ const DATA_CHECKS: [(&str, &[&str]); 4] = [
             "INVALID_PARQUET",
             "INVALID_ARROW",
             "INVALID_XLSX",
+            "INVALID_PDF",
             "INVALID_SQLITE",
             "XLSX_QUANTIZATION_REQUIRED",
             "XLSX_CELL_ERROR",
+            "XLSX_MERGED_CELL",
             "FORMULA_CACHE_MISSING",
         ],
     ),
@@ -294,6 +323,16 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
     report.checks.push(schema);
     if go_on && data_checks == DataChecks::Full {
         let run = crate::engine::ExecutionContext::default().run(recipe, bindings, policy, cancel);
+        if let Some(sources) = run.manifest["sources"].as_object() {
+            report.unread_columns = sources
+                .iter()
+                .filter_map(|(id, read)| {
+                    let unread =
+                        serde_json::from_value(read.get("unread_columns")?.clone()).ok()?;
+                    Some((id.clone(), unread))
+                })
+                .collect();
+        }
         let checks = checks_of_run(run);
         report.valid = checks.iter().all(|c| c.status == CheckStatus::Passed);
         report.checks.retain(|c| c.id != "data");
@@ -303,7 +342,8 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
 }
 
 fn access_check(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Check {
-    let feasibility = bound_feasibility(recipe, bindings, policy, true);
+    let feasibility =
+        as_bound(recipe, bindings).and_then(|_| bound_feasibility(recipe, bindings, policy, true));
     Check {
         id: "access".into(),
         status: if feasibility.is_ok() {
@@ -425,7 +465,8 @@ fn checks_of_run(run: crate::engine::RunReport) -> Vec<Check> {
 /// Describe bound placement without opening source files or performing data checks.
 pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Json {
     let mut explanation = explain(recipe);
-    let feasibility = bound_feasibility(recipe, bindings, policy, false);
+    let feasibility =
+        as_bound(recipe, bindings).and_then(|_| bound_feasibility(recipe, bindings, policy, false));
     let feasible = feasibility.is_ok();
     let diagnostic = feasibility
         .err()

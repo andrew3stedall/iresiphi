@@ -2,7 +2,7 @@
 
 [Home](README.md) · [All Symbols (A–Z)](all-symbols.md) · [Writing a Recipe](writing/README.md) · [Classes](classes/README.md) · [Functions](functions/README.md) · [Builders](builders/README.md) · [Expressions](expressions/README.md) · [Types](types/README.md) · [Exceptions](exceptions/README.md)
 
-Complete alphabetical index of every public class, method, property, top-level function, builder, constant, and exception in `iresiphi` (`0.1.0`).
+Complete alphabetical index of every public class, method, property, top-level function, builder, constant, and exception in `iresiphi` (`0.1.1`).
 
 ---
 
@@ -82,7 +82,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 
 | Symbol | Kind | Summary |
 | --- | --- | --- |
-| [`__version__`](functions/README.md#constants) | Constant | Installed package version (`"0.1.0"`). |
+| [`__version__`](functions/README.md#constants) | Constant | Installed package version (`"0.1.1"`). |
 | [`build`](builders/README.md) | Module | Low-level recipe document dictionary builders (`iresiphi.build`). |
 | [`cleanup_staging`](functions/README.md#cleanup_staging) | Function | Remove abandoned run-owned staging directories under an allowed output root. |
 | [`explain`](functions/README.md#explain) | Function | Inspect a recipe's logical plan, lineage, and optional bound execution plan. |
@@ -93,6 +93,11 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`MAX_BATCH_ROWS`](functions/README.md#constants) | Constant | Hard ceiling on rows copied per batch (`8192`). |
 | [`arrow`, `arrow_table`, `parquet`, `postgres`, `snowflake`](builders/runtime-bindings-policy.md#experimental-sources-parquet-arrow-arrow_table-postgres-and-snowflake) | Function | Experimental source bindings for Parquet, Arrow IPC, Python dataframes, PostgreSQL, and Snowflake. |
 | [`csv`, `json`, `ndjson`, `sqlite`, `xlsx`](builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) | Function | Name the file a source is read from. `json` also reads bytes and parsed JSON. |
+| [`FieldLocation`, `FieldLocations`](classes/run-result.md#evidence) | Type | Where on a page of a PDF each field of an evidence record comes from. |
+| [`LabelRule`](../pdf.md#documents-with-labels) | Type | How a label of a PDF document is found, and its value. |
+| [`ProposedLabel`](../pdf.md#see-what-a-file-has) | Type | A text that `inspect` proposes as a label. |
+| [`PdfPages`, `PageGroup`, `PageContent`](../pdf.md#see-what-a-file-has) | Type | What `inspect` says of the pages of a PDF. |
+| [`pdf`](builders/runtime-bindings-policy.md#pdf) | Function | *(Experimental)* Name PDF files whose words, lines, blocks, table rows or labels a source reads. |
 | [`plan`](functions/README.md#plan) | Function | Create a deferred [`Pipeline`](classes/pipeline.md) without touching sources. |
 | [`policy`](builders/runtime-bindings-policy.md#policy) | Function | Set what a run may read and write, and its limits. |
 | [`read_bundle`](functions/README.md#read_bundle) | Function | Read a committed output directory bundle into exact Python row dicts. |

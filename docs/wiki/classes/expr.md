@@ -83,7 +83,7 @@ expr.divide(
 
 - **`other`** *(required)*: Divisor (`Expr`, `int`, or `Decimal`). Must match `self`'s numeric type (a Python `int` is promoted to `Decimal` when `self` is a `decimal`).
 - **`scale`** *(required)*: Whole number of decimal places from `0` to `38`.
-- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"`, `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`.
+- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"`, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, or `"half_away_from_zero"`, as in [`round`](#round).
 - **`on_zero`** *(optional, default `"error"`)*: `"error"` fails the run on division by zero (`DIVISION_BY_ZERO`); `"null"` yields `None`.
 
 #### Returns
@@ -114,7 +114,7 @@ expr.round(
 #### Arguments
 
 - **`scale`** *(required)*: Whole number of decimal places from `0` to `38`.
-- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"` (banker's rounding: `0.125` → `0.12`), `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`.
+- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"` (banker's rounding: `0.125` → `0.12`), `"half_away_from_zero"` (ordinary commercial rounding: `0.125` → `0.13`), `"toward_zero"`, `"ceiling"`, or `"away_from_zero"` (every inexact value: `0.121` → `0.13`).
 
 #### Returns
 
@@ -393,7 +393,7 @@ Aggregate values across `.details()` rows or across the rows of a group when sum
 #### Syntax
 
 ```python
-expr.sum(where: Expr | None = None) -> Expr
+expr.sum(where: Expr | None = None, *, per_line: bool = False) -> Expr
 expr.min(where: Expr | None = None) -> Expr
 expr.max(where: Expr | None = None) -> Expr
 ```
@@ -401,6 +401,7 @@ expr.max(where: Expr | None = None) -> Expr
 #### Arguments
 
 - **`where`** *(optional, default `None`)*: Boolean `Expr` in the same detail/output scope picking which rows participate in this total only. The filter decides first: a line it leaves out cannot fail the measure, even when its value cannot be calculated. What the line read still counts toward its status.
+- **`per_line`** applies to sums of output rows. Set it to `True` when a charge applies once for each input row, such as a looked-up base fee plus a weight-based charge or a charge subject to a minimum.
 
 #### Returns
 
@@ -411,7 +412,7 @@ An [`Expr`](expr.md) in the parent (or summary group) scope.
 - `sum()` requires a numeric (`decimal` or `integer`) expression; `min()` and `max()` work on any comparable type.
 - Calling `.sum()`, `.min()`, or `.max()` on a value that already has one value per row (not from `.details()` or an earlier `Output`) raises `TypeError`.
 - On `.details()` rows, `expr` and `where` may only read fields of the detail source itself (not lookups or nested totals).
-- When summarizing an earlier `Output`, summing a column that came purely from a lookup (repeated across rows) raises `TypeError` to prevent double-counting; use [`.single()`](#single) or multiply by a row-owned quantity first.
+- When summarizing an earlier `Output`, the default sum rejects values that may repeat a lookup amount. Use [`.single()`](#single) for a value every row in the group shares. Use `review.expected.sum(per_line=True)` for an expected charge incurred on each row.
 
 #### Example
 
@@ -490,7 +491,7 @@ expr.percentile(
 - **`fraction`** *(required for `percentile`)*: Quantile between `0` and `1` inclusive, passed as a `Decimal` or decimal `str` (for example, `Decimal("0.95")` or `"0.95"`).
 - **`scale`** *(keyword-only, required)*: Decimal places (`0` to `38`) for the rounded result.
 - **`interpolation`** *(keyword-only, optional, default `"linear"`)*: Rank interpolation rule: `"linear"`, `"lower"`, or `"higher"`.
-- **`rounding`** *(keyword-only, optional, default `"half_even"`)*: Rounding mode (`"half_even"`, `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`).
+- **`rounding`** *(keyword-only, optional, default `"half_even"`)*: Rounding mode (`"half_even"`, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, or `"half_away_from_zero"`).
 - **`where`** *(keyword-only, optional, default `None`)*: Boolean `Expr` picking which detail or upstream output rows enter this measure.
 
 #### Usage Notes

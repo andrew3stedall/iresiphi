@@ -10,7 +10,7 @@ Module-level entry points exported directly from `import iresiphi`.
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
-| [`inspect`](#inspect) | `inspect(file, *, key=(), policy=None)` | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
+| [`inspect`](#inspect) | `inspect(file, *, key=(), policy=None, layout=False)` | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`plan`](#plan) | `plan(recipe, bindings, policy=None)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening sources. |
 | [`validate`](#validate) | `validate(recipe, bindings=None, policy=None, data_checks="none")` | Run static or bound validation checks on a recipe. |
 | [`explain`](#explain) | `explain(recipe, bindings=None, policy=None)` | Inspect a recipe's logical plan, lineage, and bound execution plan. |
@@ -25,9 +25,9 @@ Module-level entry points exported directly from `import iresiphi`.
 
 ## Constants
 
-| Constant | Value (`0.1.0`) | Description |
+| Constant | Value (`0.1.1`) | Description |
 | --- | --- | --- |
-| `iresiphi.__version__` | `"0.1.0"` | Installed Iresiphi package version (from Rust crate version). |
+| `iresiphi.__version__` | `"0.1.1"` | Installed Iresiphi package version (from Rust crate version). |
 | `iresiphi.FORMAT_VERSION` | `"0.1"` | Supported `.iresiphi` recipe format version. Also exposed as [`build.FORMAT_VERSION`](../builders/README.md#format_version). |
 | `iresiphi.MAX_BATCH_ROWS` | `8192` | Hard ceiling on rows copied in a single [`RunResult.batch`](../classes/run-result.md#batch) or [`BatchIterator`](../classes/batch-iterator.md) step, regardless of `policy.limits.batch_rows`. |
 
@@ -40,23 +40,24 @@ Say what a file holds before there is a recipe for it. The file is read with the
 ### Syntax
 
 ```python
-iresiphi.inspect(file: dict, *, key: str | list[str] = (), policy: dict | None = None) -> dict
+iresiphi.inspect(file: dict, *, key: str | list[str] = (), policy: dict | None = None, layout: bool = False) -> dict
 ```
 
 ### Arguments
 
-- **`file`** *(required)*: What [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory). Its options apply, such as `header_row` and `leave_out`. Without a `sheet`/`range` or `table`, every sheet or table is read. A list of files is reported as one source.
+- **`file`** *(required)*: What [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory). Its options apply, such as `header_row` and `leave_out`. Without a `sheet`/`range` or `table`, every sheet or table is read. A list of files is reported as one source.
 - **`key`** *(optional)*: A column, or a list of them, to check for telling the rows apart.
 - **`policy`** *(optional)*: From [`policy`](../builders/runtime-bindings-policy.md#policy). Without roots, only `file` may be read. `diagnostic_values=True` adds `samples` to each column.
 
 ### Returns
 
-A `dict` with `adapter`, the number of `files`, and `tables`. Each table is something a source can be read from:
+A `dict` with `adapter`, the number of `files`, and `tables`. For PDF files it also has `pages`, which says [what the pages are](../../pdf.md#see-what-a-file-has): how large, and whether each has text or only images. For PDF files that are read as documents, `labels` has the texts that can be labels. Each table is something a source can be read from:
 
 | Key | Meaning |
 | --- | --- |
 | `sheet`, `table`, `arrays` | Which sheet, database table or JSON level it is. `arrays` is the path to the records, as `array` and `nested` of [`source`](../writing/records-and-sources.md) take it: `["/lines"]` is `array="/lines"`, `["/invoices", "/lines"]` is a `nested` source, and `[]` is the document itself. |
 | `ranges` | The named ranges and Excel tables on a sheet, each of which `xlsx` takes as its `range`. Not given for a sheet without any. |
+| `drawn` | Where the tables of PDF files are that have these columns: the `file`, `page` and `table`, how many `rows` and `columns` each has, and its `bbox`. At most the first 1,000. |
 | `rows`, `left_out` | How many records there are, and how many rows `leave_out` removed. |
 | `columns` | See below. |
 | `key` | Whether the `key` is `unique`, how many rows are `repeated` or have a `blank` part, and the `places` of the first repeated ones. Only on a table that has every column of the key. |
@@ -69,15 +70,19 @@ Each column has:
 | `name` | The column's name, or its JSON pointer from the record. |
 | `reads_as` | Every type that reads all values, the likeliest first. Beside `type` are the options the file then needs: `date_format`, `number_format`, `excel_dates` or `decimal_quantization`. Types are named as in a recipe document: `string` is [`text`](../writing/records-and-sources.md) and `int64` is `integer`. |
 | `nearly` | A type that reads at least four in five values, when only text reads all: how many `others` there are, and their first `places`. |
-| `stored` | How many values the file stores as text, numbers, dates and so on. Not given for CSV. |
+| `stored` | How many values the file stores as text, numbers, dates and so on. Not given for CSV and PDF. |
 | `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
 | `samples` | The first three different values, where the policy allows them. |
 
-The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN` and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
+For a PDF, `layout=True` includes the detected bounding boxes (including table columns and cells)
+on each selected page. Use the [layout viewer](../../pdf.md#view-bounding-boxes) to group boxes,
+build relative rules against surrounding text landmarks, or remap and join table columns.
+
+The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `TEXTS_TOUCH`, `TEXT_BESIDE_TABLE`, `ONE_TEXT_IN_ROW`, `HEADINGS_PROPOSED`, `TEXT_BELOW_TABLE`, `LABELS_PROPOSED`, `ONLY_LABELS_WITH_COLON`, `LABELS_NOT_LISTED` and `DOCUMENT_REFUSED` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
 
 ### Usage Notes
 
-- Nothing is chosen for you. Dates such as `01/02/2026` fit two formats, and `1,234` is one thousand or one and a bit. Both readings are listed.
+- Nothing is chosen for you. Dates such as `01/02/2026` fit two formats, and `1,234` is one thousand or one and a bit. Both readings are listed. When every value with a comma can be read both ways and none has another separator, the thousands reading comes first and an `AMBIGUOUS_NUMBER` note says that the two differ by a factor of 1000. Ask whoever sent the file which is right. A `number_format` in the binding settles it when it reads the values and is for the whole file or for a field with the name of the column.
 - A code such as `007` is only read as text, because a number would lose its zeros.
 - `unique` is true of this file. It does not say that the next file will have no repeats.
 - In nested JSON, name a key column of a surrounding record from the top of the document, with `*` for each element: `key=["/invoices/*/id", "/invoices/*/lines/*/id"]`.
@@ -113,7 +118,7 @@ iresiphi.plan(recipe: Recipe, bindings: dict, policy: dict | None = None) -> Pip
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
+- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 
 ### Returns
@@ -254,7 +259,7 @@ iresiphi.run(
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
+- **`bindings`** *(required)*: The file or source binding for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts bytes or parsed values held in memory).
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: [`CancellationToken`](../classes/cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: New directory path for writing a committed bundle. Omit (`None`) to collect results in memory.

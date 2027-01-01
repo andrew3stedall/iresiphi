@@ -1,14 +1,15 @@
 # Preview implementation status
 
-The Rust/Python 0.1.0 developer preview is implemented; no packages have been
-published. [Checks](ci.md) run locally on x86_64 and are not required to merge.
+The 0.1.1 Python developer preview is published on [PyPI](https://pypi.org/project/iresiphi/);
+the Rust crate (`crates.io`) and Node.js package (`npm`) have not been published.
+[Checks](ci.md) run locally on x86_64 and are not required to merge.
 Local CI does not test ARM, and ARM is not a supported release platform.
 
 > **Scope note.** The sections below record the milestone history through Slice 7
 > (November 2026) and summarize the features added since then. For the current
 > feature list, defaults, and release claims, see the
 > [preview guide](preview.md), the [support matrix](support.md), and the
-> [0.1.0 release records](release/0.1.0/README.md).
+> [0.1.1 release records](release/0.1.1/README.md).
 
 ## Implementation tickets
 
@@ -267,13 +268,14 @@ The broad product specification
 [#1](https://github.com/andrew3stedall/iresiphi/issues/1) remains a roadmap
 umbrella. Still deferred: Azure SQL / MSSQL / OneLake connectors, general Snowflake
 pushdown and remote execution, Spark dataframes, remote staging and wider hybrid
-execution, cloud bundle sinks, and published packages on PyPI, npm, and crates.io.
+execution, cloud bundle sinks, and published packages on npm and crates.io
+(Python wheels are published on [PyPI](https://pypi.org/project/iresiphi/)).
 
 The release's supported, experimental and unsupported paths are listed in the
-[support matrix](support.md), and the 0.1.0 qualification and go/no-go records
-live in [docs/release/0.1.0](release/0.1.0/README.md).
+[support matrix](support.md), and the 0.1.1 qualification and go/no-go records
+live in [docs/release/0.1.1](release/0.1.1/README.md).
 
-Before any package publication, recheck crate/PyPI names and account ownership,
+Before publishing to npm or crates.io, recheck package/crate names and account ownership,
 retain the exact release commit's CI artifacts durably, and review its dependency
 inventory. The 100,000-line workload runs under the default limits and evidence
 level; with `evidence: full` its evidence volume needs 1 GiB output/retention

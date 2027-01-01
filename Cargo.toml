@@ -1,6 +1,6 @@
 [package]
 name = "iresiphi"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"
@@ -23,6 +23,7 @@ include = [
     "/docs/reconciliation.md",
     "/docs/modeling.md",
     "/docs/allocation.md",
+    "/docs/pdf.md",
     "/docs/sqlite.md",
     "/docs/snowflake.md",
     "/docs/measurements/**",
@@ -42,11 +43,16 @@ crate-type = ["rlib", "cdylib"]
 default = []
 snowflake = ["dep:firn", "dep:snowflake-arrow", "dep:snowflake-arrow-cast", "dep:toml"]
 python = ["dep:pyo3", "dep:mimalloc"]
+pdf = ["dep:flate2", "dep:hayro-font", "dep:hayro-interpret", "dep:hayro-syntax"]
 python-abi3 = ["python", "pyo3/abi3-py312"]
 
 [dependencies]
 ahash = { version = "=0.8.12", default-features = false }
 futures = "=0.3.34"
+flate2 = { version = "=1.1.11", optional = true }
+hayro-font = { version = "=0.6.0", optional = true }
+hayro-interpret = { version = "=0.10.0", optional = true }
+hayro-syntax = { version = "=0.10.0", optional = true }
 firn = { version = "=0.17.0", optional = true, default-features = false, features = ["cert-auth"] }
 snowflake-arrow = { package = "arrow-array", version = "58", optional = true }
 snowflake-arrow-cast = { package = "arrow-cast", version = "58", optional = true }

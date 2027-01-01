@@ -266,6 +266,10 @@ fn run_with(
         }
     }
     stable(&mut report);
+    // The same in every version of the package, so that a new one leaves the digests as they are.
+    if let Some(version) = report["manifest"].get_mut("package_version") {
+        *version = json!("0.1.0");
+    }
     let report: Json = serde_json::from_str(&named(report.to_string())).unwrap();
     json!({"report": report, "tables": tables})
 }

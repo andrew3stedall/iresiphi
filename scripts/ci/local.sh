@@ -83,28 +83,19 @@ job_rust() {
   cargo test --locked --all-targets
   # The same tests with even small files and few lines split over several threads.
   IRESIPHI_COLUMNS=split cargo test --locked --all-targets
+  # What PDF files need is optional, and nothing above compiles it.
+  cargo test --locked --features pdf --lib --test pdf --test pdf_documents --test pdf_files --test pdf_hostile --test pdf_inspect --test pdf_long_tables --test pdf_modes --test pdf_pages --test pdf_parity --test pdf_reconcile --test pdf_tables --test pdf_text_tables
+  IRESIPHI_COLUMNS=split cargo test --locked --features pdf --test pdf --test pdf_documents --test pdf_files --test pdf_hostile --test pdf_inspect --test pdf_long_tables --test pdf_modes --test pdf_pages --test pdf_parity --test pdf_reconcile --test pdf_tables --test pdf_text_tables
   # --all-targets leaves out the examples in doc comments.
   cargo test --locked --doc
   python3 scripts/third_party_notices.py --check
+  python3 scripts/third_party_notices.py --node --check
   bash scripts/ci/workload.sh
   bash scripts/ci/customer-month-workload.sh
 }
 
 job_wheels() {
-  mkdir -p ci-artifacts
-  docker pull --quiet "$manylinux_image"
-  docker image inspect "$manylinux_image" > ci-artifacts/build-image.json
-  docker run --rm -e CARGO_BUILD_JOBS="$(nproc)" -v "$worktree:/io" "$manylinux_image" bash /io/scripts/ci/build-wheels.sh
-  for abi in cp312-cp312 cp313-cp313; do
-    docker run --rm --network none \
-      -v "$worktree/ci-artifacts/dist:/dist:ro" \
-      -v "$worktree/THIRD_PARTY_NOTICES.md:/expected-notices:ro" \
-      -v "$worktree/tests:/tests:ro" -v "$worktree/scripts:/scripts:ro" \
-      -v "$worktree/examples:/examples:ro" -v "$worktree/docs:/docs:ro" \
-      -v "$worktree/README.md:/README.md:ro" -v "$worktree/python/README.md:/python/README.md:ro" \
-      "$manylinux_image" bash /scripts/ci/test-wheel.sh "$abi" \
-      2>&1 | tee "ci-artifacts/$abi-clean-install.txt"
-  done
+  bash scripts/ci/linux-wheels.sh "$manylinux_image"
 }
 
 prepare_node() {

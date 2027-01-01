@@ -6,7 +6,8 @@ their own IDs, so each file stays the size the API sends.
 
 Invoice review: the files of scripts/generate_fixture.py, with three changes. In every
 1,000 lines, two items have no mapping and two have two rates valid on the invoice date, and
-each supplier has rates that ended or have not started.
+each supplier has rates that ended or have not started. One ends on the invoice date, which is
+the first day it no longer counts.
 """
 import csv
 import json
@@ -16,6 +17,7 @@ import sys
 from pathlib import Path
 
 GENERATOR = Path(__file__).resolve().parents[2] / "generate_fixture.py"
+INVOICE_DATE = "2026-11-12"   # as generate_fixture.py writes it
 TEAMS, PLAYERS, GAMEWEEKS, ALL_GAMEWEEKS = 20, 686, 16, 38
 STATS = ["goals_scored", "assists", "clean_sheets", "goals_conceded", "own_goals", "penalties_saved",
          "penalties_missed", "yellow_cards", "red_cards", "saves", "bonus", "bps", "influence", "creativity",
@@ -110,7 +112,7 @@ def invoice(root, lines):
             csv.writer(stream, lineterminator="\n").writerows(rows)
     add("mapping.csv", [("m3", "A", "disputed A", "disputed"), ("m4", "B", "disputed B", "disputed")])
     add("rates.csv", [
-        ("r3", "A", "shared", "48", "2025-01-01", "2025-12-31"), ("r4", "B", "shared", "44", "2025-01-01", "2025-12-31"),
+        ("r3", "A", "shared", "48", "2025-01-01", INVOICE_DATE), ("r4", "B", "shared", "44", "2025-01-01", INVOICE_DATE),
         ("r5", "A", "shared", "55", "2030-01-02", ""), ("r6", "B", "shared", "49", "2030-01-02", ""),
         ("r7", "A", "disputed", "30", "2026-01-01", ""), ("r8", "A", "disputed", "31", "2026-06-01", ""),
         ("r9", "B", "disputed", "40", "2026-01-01", ""), ("r10", "B", "disputed", "41", "2026-06-01", "")])

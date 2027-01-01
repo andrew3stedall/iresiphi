@@ -8,6 +8,7 @@ use super::{
     io_error,
     json::json_preflight,
     ndjson::json_document,
+    pdf_settings::{PdfAcquisition, pdf_settings},
     sqlite, tag_source,
 };
 use crate::model::*;
@@ -49,9 +50,12 @@ pub(super) fn open_databases(
         if let Entry::Vacant(database) =
             databases.entry(path.as_os_str().as_encoded_bytes().to_vec())
         {
-            let bytes = read_bytes(&path.clone().into(), policy, total, cancel).map_err(subject)?;
+            let file = path.clone().into();
+            let read = || read_bytes(&file, policy, total, cancel);
+            let bytes = sqlite::read_settled(path, &policy.allowed_read_roots, read);
+            let bytes = bytes.map_err(subject)?;
             let image = Bytes::from(Arc::unwrap_or_clone(bytes));
-            database.insert(sqlite::open(&image).map_err(subject)?);
+            database.insert(sqlite::open(&image, &policy.limits).map_err(subject)?);
         }
     }
     Ok(databases)
@@ -70,6 +74,18 @@ pub(super) fn document_key(binding: &Binding, file: &SourceFile) -> DocumentKey 
 /// The key of each file of `binding`.
 pub(crate) fn document_keys(binding: &Binding) -> impl Iterator<Item = DocumentKey> {
     binding.path.iter().map(|path| document_key(binding, path))
+}
+
+/// What tells the layouts of PDF files apart: the file, and what is recognized in it.
+pub(super) type PdfKey = (DocumentKey, PdfAcquisition);
+
+/// The key of each file of a PDF binding. None for one that says something wrong.
+pub(super) fn pdf_keys(binding: &Binding) -> Vec<PdfKey> {
+    let Ok(settings) = pdf_settings(binding) else {
+        return Vec::new();
+    };
+    let keys = document_keys(binding).map(|key| (key, settings.acquisition));
+    keys.collect()
 }
 
 pub(crate) fn nested_owners<'a>(

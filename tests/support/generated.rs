@@ -123,6 +123,8 @@ pub fn bundle_digest(fixture: &Generated, bundle: &Path) -> BTreeMap<String, Str
         let text = if name == "manifest.json" {
             let mut manifest: Json = serde_json::from_str(&text).unwrap();
             stable(&mut manifest);
+            // The same in every version of the package, so that a new one keeps the digests.
+            manifest["package_version"] = "0.1.0".into();
             serde_json::to_string_pretty(&manifest).unwrap()
         } else {
             text

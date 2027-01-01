@@ -28,7 +28,7 @@ WITH lines AS MATERIALIZED (
     FROM (SELECT DISTINCT supplier, raw, date FROM lines) AS l
     JOIN mapping USING (supplier, raw)
     JOIN rates ON rates.supplier = l.supplier AND rates.item = mapping.item
-        AND l.date >= rates.start AND (l.date <= rates."end" OR rates."end" IS NULL)
+        AND l.date >= rates.start AND (l.date < rates."end" OR rates."end" IS NULL)
     GROUP BY ALL
     HAVING count(*) = 1
 ), enrichment AS (

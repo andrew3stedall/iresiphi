@@ -16,7 +16,7 @@ mod unnoted;
 mod wanted;
 mod wrong;
 
-use super::super::{err, formats::Formats};
+use super::super::{err, formats::Formats, schemas::UnreadNames};
 use super::failed_rows::{FailedRows, Verdict};
 use super::pieces::Failure;
 use super::takes::{Take, boxed};
@@ -121,6 +121,7 @@ pub(super) struct Reached {
     sources: Vec<(usize, u64, FailedRows)>,
     /// Why it was not read to its end, and in which element of each array.
     halt: Option<(Halt, Vec<u32>)>,
+    unread_columns: Vec<UnreadNames>,
 }
 
 /// Which records of a source it is that a reader reads.
@@ -142,6 +143,9 @@ pub(super) struct JsonReader<'a> {
     shapes: Shapes,
     /// How many objects were read. Their keys note the number of the last one.
     objects: u64,
+    /// Notes with a more recent observation belong to this piece of the file.
+    previous_objects: u64,
+    unread_columns: Vec<UnreadNames>,
     longest: usize,
     deepest: u32,
     /// Whether what no field reads of this file is checked by another source.
@@ -227,6 +231,8 @@ impl<'a> JsonReader<'a> {
             records: records.collect(),
             shapes: Shapes::default(),
             objects: 0,
+            previous_objects: 0,
+            unread_columns: vec![UnreadNames::default(); wanted.len()],
             longest: rules.limits.field_bytes,
             // The library that says what is wrong with a document goes no deeper.
             deepest: rules.limits.json_depth.min(127) as u32,
@@ -255,6 +261,7 @@ impl<'a> JsonReader<'a> {
             shapes: self.shapes.clone(),
             objects: self.objects,
             records: records.collect(),
+            unread_columns: vec![UnreadNames::default(); self.wanted.len()],
             takes: self.takes.iter().map(Take::again).collect(),
             later: vec![Found::default(); self.later.len()],
             files: self.files.iter().map(|_| Vec::new()).collect(),
@@ -326,7 +333,36 @@ impl<'a> JsonReader<'a> {
         Reached {
             sources,
             halt: read.err().map(|halt| (halt, indexes)),
+            unread_columns: self.columns_in_piece(),
         }
+    }
+
+    /// Keys in the projected record observed here. The notes can also contain keys
+    /// learned from an earlier file or the sample read before splitting the file.
+    fn columns_in_piece(&mut self) -> Vec<UnreadNames> {
+        let mut columns = self.unread_columns();
+        for object in &self.shapes.objects {
+            for (key, (_, edges)) in &object.keys {
+                if !edges
+                    .iter()
+                    .any(|&edge| self.shapes.edges[edge as usize].seen > self.previous_objects)
+                {
+                    continue;
+                }
+                for &(source, node) in &object.cursors {
+                    if self.wanted[source].unread_key(node, key)
+                        && let Ok(name) = std::str::from_utf8(key)
+                    {
+                        columns[source].insert(name);
+                    }
+                }
+            }
+        }
+        columns
+    }
+
+    pub(super) fn unread_columns(&mut self) -> Vec<UnreadNames> {
+        self.unread_columns.iter_mut().map(std::mem::take).collect()
     }
 
     /// Fill the columns of a source up where reading stopped inside a record, so that they are
@@ -358,7 +394,7 @@ impl<'a> JsonReader<'a> {
 
     /// What is wrong with a document that was read in `pieces`, if anything is. When several
     /// sources read it, only that something is, because each has to be read by itself then.
-    pub(super) fn verdict(&self, text: &[u8], pieces: Vec<Reached>) -> Option<Failure> {
+    pub(super) fn verdict(&mut self, text: &[u8], pieces: Vec<Reached>) -> Option<Failure> {
         let mut all: Vec<_> = self
             .wanted
             .iter()
@@ -366,6 +402,9 @@ impl<'a> JsonReader<'a> {
             .collect();
         let mut elements = 0;
         for piece in pieces {
+            for (columns, found) in self.unread_columns.iter_mut().zip(piece.unread_columns) {
+                columns.merge(&found);
+            }
             let mut halt = piece.halt;
             let before = elements;
             for (at, (rows, own, failed)) in piece.sources.into_iter().enumerate() {
@@ -439,6 +478,8 @@ impl<'a> JsonReader<'a> {
     }
 
     fn begin(&mut self, file: usize) {
+        self.previous_objects = self.objects;
+        self.unread_columns.fill_with(UnreadNames::default);
         self.skips = self.task.skips[file];
         self.unnoted.clear();
         for records in &mut self.records {
@@ -632,6 +673,7 @@ impl<'a> JsonReader<'a> {
         }
         let depth = self.shapes.objects[object as usize].depth;
         let cursors = self.inside(object, &self.scratch);
+        self.note_unread(object);
         let (_, keys) = self.unnoted.last_mut().expect("this object is there");
         if !keys.insert(self.scratch.as_slice().into()) {
             return Err(Halt::Invalid);
@@ -641,6 +683,18 @@ impl<'a> JsonReader<'a> {
             return Ok((after, false));
         }
         self.after_value(text, after)
+    }
+
+    fn note_unread(&mut self, object: u32) {
+        let key = &self.scratch;
+        let Ok(name) = std::str::from_utf8(key) else {
+            return;
+        };
+        for &(source, node) in &self.shapes.objects[object as usize].cursors {
+            if self.wanted[source].unread_key(node, key) {
+                self.unread_columns[source].insert(name);
+            }
+        }
     }
 
     /// Go past the comma or the closing brace after the value that ends at `at`. Gives whether

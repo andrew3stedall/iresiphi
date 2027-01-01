@@ -4,12 +4,15 @@ use super::pieces::Failure;
 use super::takes::boxed;
 use super::{Done, Layout, Outcomes, ReadOf, Reading, lock};
 use crate::adapters::{
-    FileRead, SourceRead,
+    FileRead, LabelsRead, SourceRead, TablesRead,
     bindings::{adapter_capabilities, check_supplied, declared_format, in_file},
     budgets::limit,
     leave_out::LEAVE_OUT,
     loading::{Load, Outcome},
-    micros, tag_source,
+    micros,
+    pdf_settings::{PdfMode, pdf_settings},
+    schemas::UnreadNames,
+    tag_source,
     values::projected_names,
 };
 use crate::columns::{
@@ -147,6 +150,12 @@ impl<'a, 'r> Reading<'a, 'r> {
         done: &Outcomes,
     ) {
         let (source, binding) = self.group.sources[at];
+        let held = table.map_or(0, |(table, _)| table.held_bytes());
+        if held > self.reader.policy.limits.retained_bytes {
+            // With fewer threads, what is wrong may not have been reached for lack of room.
+            lock(done).insert(source.id.clone(), self.without_room(source));
+            return;
+        }
         let error = match (failure.stop, table) {
             (Some(error), _) => *error,
             (None, Some((table, first))) => {
@@ -160,7 +169,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let error = tag_source(in_file(error, &binding.path, file + 1), &source.id);
         let outcome = Outcome {
             files: self.uses(at, &files[..=file]),
-            held: table.map_or(0, |(table, _)| table.held_bytes()),
+            held,
             load: Err(error),
             panic: failure.panic,
         };
@@ -181,6 +190,20 @@ impl<'a, 'r> Reading<'a, 'r> {
             Layout::Arrays => ("record:".to_owned(), 0),
             // Each record of a table has a number of its own.
             Layout::Tables => ("rowid:".to_owned(), 0),
+            // Each page numbers its words, lines and blocks itself.
+            Layout::Pdf => {
+                // A binding that says something wrong has no records.
+                let settings = pdf_settings(self.group.sources[at].1);
+                let mode = settings.map_or(PdfMode::Words, |settings| settings.mode);
+                let table = (mode == PdfMode::Table).then(|| " table:".to_owned());
+                let page = std::iter::once("page:".to_owned());
+                let before = page.chain(table).chain([mode.step().to_owned()]);
+                return Steps {
+                    before: before.collect(),
+                    first: 1,
+                    is_signed: false,
+                };
+            }
             Layout::Json(_) => return self.steps_of_documents(at),
         };
         Steps {
@@ -283,6 +306,22 @@ impl<'a, 'r> Reading<'a, 'r> {
                 serde_json::json!({"file": number, "etag": version["etag"], "version": version["version"]})
             })
         }).collect();
+        let mut columns = files
+            .iter()
+            .filter_map(|file| {
+                file.workbook
+                    .as_ref()
+                    .map(|workbook| &workbook.unread_columns)
+                    .or_else(|| file.unread_columns.get(at))
+            })
+            .peekable();
+        let unread_columns = columns.peek().is_some().then(|| {
+            let mut names = UnreadNames::default();
+            for columns in columns {
+                names.merge(columns);
+            }
+            names.report(self.reader.policy.diagnostic_values)
+        });
         let read = SourceRead {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
@@ -292,6 +331,15 @@ impl<'a, 'r> Reading<'a, 'r> {
             bytes_read: reads.iter().map(|file| file.bytes_read).sum(),
             shared_read: self.reader.shared_with(source, binding, document),
             rows: files[0].counts.get(at).copied().unwrap_or(table.len()),
+            unread_columns,
+            tables: files
+                .iter()
+                .filter_map(|file| file.tables)
+                .reduce(TablesRead::and),
+            labels: files
+                .iter()
+                .filter_map(|file| file.labels.clone())
+                .reduce(LabelsRead::and),
             left_out: says.then(|| left_out.iter().sum()),
             files: if reads.len() > 1 { reads } else { Vec::new() },
             scanned_rows: None,

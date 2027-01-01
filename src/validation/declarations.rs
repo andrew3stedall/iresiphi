@@ -63,17 +63,14 @@ pub(crate) fn key_reads<'a>(
     reads
 }
 
-/// Every field that the keys and range values of `rel` read from the side it starts
+/// Every field that the keys and qualifying values of `rel` read from the side it starts
 /// from, in the order they are declared.
 pub(crate) fn relationship_reads<'a>(
     r: &'a Recipe,
     rel: &'a Relationship,
 ) -> Vec<(Vec<&'a str>, &'a str)> {
-    let equal = rel.from_keys.iter();
-    let ranges = rel.range_keys.iter();
-    equal
+    rel.matching_inputs()
         .flat_map(|key| key_reads(r, &rel.from, key))
-        .chain(ranges.map(|range| key_path(r, &rel.from, &range.value)))
         .collect()
 }
 

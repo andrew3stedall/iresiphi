@@ -128,6 +128,32 @@ test('38-digit decimals, i64 bounds, ISO dates round trip through save and nativ
 test('invalid bound arguments reject with structured errors', async () => {
   await assert.rejects(api.run(recipe(), bindings, {allowed_read_roots: [root]}), e => e instanceof api.IresiphiError && e.code === 'INVALID_POLICY');
 });
+test('a policy key that is undefined counts as left out', async () => {
+  const r = recipe(), lines = async (...settings) => {
+    const result = await api.run(r, bindings, ...settings);
+    try { return result.evidence().length; } finally { result.close(); }
+  };
+  const problems = await lines(), full = await lines({policy: {evidence: 'full'}});
+  assert.ok(problems < full);
+  const unset = {allowed_read_roots: undefined, allowed_output_roots: undefined, evidence: 'full'};
+  assert.equal(await lines({policy: unset}), full);
+  assert.equal(await lines(unset, {}), full);
+  assert.equal(await lines({policy: {evidence: undefined}}), problems);
+  assert.deepEqual(Object.keys(unset), ['allowed_read_roots', 'allowed_output_roots', 'evidence']);
+  assert.equal(r.validate(bindings, unset, 'full').valid, true);
+  assert.deepEqual(r.explain(bindings, unset), r.explain(bindings, {evidence: 'full'}));
+  assert.deepEqual(await api.inspect(bindings.mapping, {policy: unset}), await api.inspect(bindings.mapping, {policy: {evidence: 'full'}}));
+  // One root without the other is refused, however the other was left out.
+  await assert.rejects(api.run(r, bindings, {policy: {allowed_read_roots: [root], allowed_output_roots: undefined}}), {code: 'INVALID_POLICY'});
+  // Only the policy's own keys can be left out so: a limit without a value is a mistake.
+  await assert.rejects(api.run(r, bindings, {policy: {limits: {batch_rows: undefined}}}), {code: 'NON_PORTABLE', subject: '/limits/batch_rows'});
+});
+test('a value that is not portable is refused by its place', () => {
+  const doc = JSON.parse(golden.canonical_json);
+  assert.throws(() => new api.Recipe({...doc, annotations: {owner: 'A', note: undefined}}), {code: 'NON_PORTABLE', subject: '/annotations/note'});
+  assert.throws(() => new api.Recipe({...doc, annotations: {tags: ['a', () => 1]}}), {code: 'NON_PORTABLE', subject: '/annotations/tags/1'});
+  assert.throws(() => new api.Recipe(undefined), {code: 'NON_PORTABLE', subject: '/'});
+});
 test('duplicate identity and a division without a scale match shared error golden', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-node-errors-'));
   try {
@@ -208,4 +234,18 @@ test('pipeline defers source access and owns declarations', async () => {
     assert.equal(result.status, golden.expected.status);
     result.close();
   } finally { fs.rmSync(directory, {recursive:true, force:true}); }
+});
+
+test('row batches preserve special column names and fresh values across boundaries', async () => {
+  const doc = JSON.parse(golden.canonical_json);
+  doc.outputs = [{id:'special', anchor:'a', columns:['constructor', '__proto__'].map(name =>
+    ({name, expr:{op:'literal', value:{kind:'string', value:name}}}))}];
+  const result = await api.run(new api.Recipe(doc), bindings, {...policy, limits:{batch_rows:1}});
+  const rows = [...result.rows('special')];
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], {constructor:'constructor', ['__proto__']:'__proto__', _status:'matched', _reason:null});
+  rows[0].constructor = 'changed';
+  assert.deepEqual(result.batch('special', 0), [rows[1]]);
+  assert.deepEqual(result.batch('special', Number.MAX_SAFE_INTEGER), []);
+  result.close();
 });

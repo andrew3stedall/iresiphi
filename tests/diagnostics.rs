@@ -8,7 +8,7 @@ use iresiphi::{
     model::*,
     validation::{DataChecks, explain_bound, validate, validate_bound},
 };
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 fn check<'a>(
     report: &'a iresiphi::validation::Report,
@@ -101,6 +101,42 @@ fn diagnostic_values_are_opt_in_and_the_opt_in_is_recorded() {
     let values = d.values.as_ref().expect("values were requested");
     assert_eq!(values[0], json!({"supplier":"A","raw":"unknown"}));
     assert_eq!(report.manifest["diagnostic_values"], true);
+}
+
+#[test]
+fn unread_columns_are_reported_without_exposing_names_by_default() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = fixture(root.path());
+    let second = format!("{},0\n", RATES.trim_end().replace("\n", ",0\n"));
+    let second = second.replacen(",0\n", ",private_heading\n", 1);
+    write(root.path(), "rates.csv", &second);
+    // A JSON record can introduce a key in only one record of the array.
+    let mut input: Json = serde_json::from_str(A_JSON).unwrap();
+    input["lines"][0]["private_key"] = json!("secret value");
+    write(root.path(), "a.json", &input.to_string());
+
+    for show_names in [false, true] {
+        policy.diagnostic_values = show_names;
+        let check = serde_json::to_value(validate_bound(
+            &recipe,
+            &bindings,
+            &policy,
+            DataChecks::Full,
+        ))
+        .unwrap();
+        let result = run(&recipe, &bindings, &policy);
+        assert_eq!(check["valid"], true, "{check}");
+        for (source, name) in [("rates", "private_heading"), ("a", "private_key")] {
+            let found = &result.manifest["sources"][source]["unread_columns"];
+            assert_eq!(found["count"], 1, "{source}: {found}");
+            assert_eq!(found, &check["unread_columns"][source]);
+            assert_eq!(
+                found.get("names"),
+                show_names.then(|| json!([name])).as_ref()
+            );
+        }
+        assert!(!result.manifest.to_string().contains("secret value"));
+    }
 }
 
 #[test]

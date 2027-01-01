@@ -173,6 +173,8 @@ pub(super) fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Resu
     Ok(Value::Date { value })
 }
 
+const MILLIS_OF_DAY: f64 = 86_400_000.0;
+
 fn excel_timestamp(
     field_name: &str,
     serial: f64,
@@ -183,13 +185,20 @@ fn excel_timestamp(
         error.found = Some(serde_json::json!({ field_name: serial.to_string() }));
         error
     };
-    let day = excel_day(serial, epoch1904).ok_or_else(|| {
+    // Excel shows and enters times to the millisecond, and a double holds most of them only
+    // nearly. A time that rounds up to midnight belongs to the next day.
+    let millis = (serial.fract() * MILLIS_OF_DAY).round();
+    let (days, millis) = match millis == MILLIS_OF_DAY {
+        true => (serial.floor() + 1.0, 0),
+        false => (serial.floor(), millis as i64),
+    };
+    let day = excel_day(days, epoch1904).filter(|_| serial >= 0.0);
+    let day = day.ok_or_else(|| {
         let problem = "the number is not a valid date-time of the Excel calendar";
         let message = format!("field {field_name}: {problem}");
         found(err("INVALID_TIMESTAMP", message))
     })?;
-    let nanos = ((serial - serial.floor()) * 86_400_000_000_000.0).round() as i64;
-    let local = day.and_time(chrono::NaiveTime::MIN) + chrono::TimeDelta::nanoseconds(nanos);
+    let local = day.and_time(chrono::NaiveTime::MIN) + chrono::TimeDelta::milliseconds(millis);
     let utc = timezone.local_to_utc(local, Phase::Source).map_err(found)?;
     let value = crate::dates::format_timestamp_utc(utc, Phase::Source)?;
     Ok(Value::Timestamp { value })

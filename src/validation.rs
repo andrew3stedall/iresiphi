@@ -28,6 +28,7 @@ mod loading;
 mod output_scope;
 mod ownership;
 mod schema;
+mod statuses;
 mod values;
 
 pub use bound::{DataChecks, explain_bound, validate_bound, validate_bound_with_cancel};
@@ -37,7 +38,7 @@ pub use identity::{canonical_json, hex};
 pub use schema::output_schema;
 pub use values::{canonical_value, value_type};
 pub(crate) use {
-    bound::check_files_have_sources,
+    bound::{as_bound, check_files_have_sources},
     declarations::{
         activity, completeness_rule, finished_columns, key_path, key_reads, population_output,
         relationship_reads,
@@ -79,6 +80,11 @@ pub struct Check {
 pub struct Report {
     pub valid: bool,
     pub checks: Vec<Check>,
+    /// What is allowed and probably not meant.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Error>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unread_columns: std::collections::BTreeMap<String, crate::adapters::UnreadColumns>,
 }
 impl Report {
     /// Every fault that the checks found, as one error.
@@ -150,9 +156,15 @@ fn static_report(r: &Recipe, broken: Broken) -> Report {
             diagnostic: Error::first_of(deep.map(|e| e.with_check("expressions").completed())),
         }]
     };
+    let valid = checks.iter().all(|c| c.status != CheckStatus::Failed);
     Report {
-        valid: checks.iter().all(|c| c.status != CheckStatus::Failed),
+        valid,
         checks,
+        warnings: match valid {
+            true => statuses::impossible_statuses(r),
+            false => Vec::new(),
+        },
+        unread_columns: Default::default(),
     }
 }
 /// Run the stages and fail with every fault they find.

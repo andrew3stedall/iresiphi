@@ -1,7 +1,8 @@
 # Write a recipe in Python
 
 Describe the records in each file, say how they relate, and calculate with
-ordinary Python operators. The result is an `iresiphi.Recipe`, the same document
+ordinary Python operators. Install with `uv add iresiphi` (or run scripts with
+`uv run --with iresiphi`). The result is an `iresiphi.Recipe`, the same document
 [`iresiphi.build`](wiki/builders/README.md) makes from dictionaries, with the same
 hash. Rust validates and runs it. The [reference](wiki/writing/README.md) has the signature,
 arguments and an example of each function. [TypeScript](node.md#write-a-recipe) has the same
@@ -366,7 +367,8 @@ unique: True
 
 `reads_as` lists every type that reads all values of a column, the likeliest first, with
 the options the file then needs. These dates fit two formats, and the file does not say
-which is right, so ask whoever sent it.
+which is right, so ask whoever sent it. The same goes for a column of amounts such as
+`1,250`, where the comma can mark thousands or decimals: a note names it.
 
 Leave out the sheet of a workbook or the table of a database to see them all. Each sheet
 lists its named ranges and tables as `ranges`. In a nested
@@ -387,6 +389,7 @@ that the recipe does not have is an error:
 | `rsp.xlsx(path, sheet="Review")` | One sheet, by its name or its position: `sheet=1` is the first. The column names are in row 1 unless you pass `header_row`, and what is above them is not read. |
 | `rsp.xlsx(path, range="Orders")` | A [named range or table](preview.md#xlsx-quantization-cached-values-and-limits) of a workbook, wherever it is on its sheet. |
 | `rsp.sqlite(path, table="orders")` | One ordinary rowid table (views, virtual tables and `WITHOUT ROWID` tables are rejected). |
+| `rsp.pdf(path, mode="words", ocr="never")` | *(Experimental)* The [words of a PDF file](pdf.md), or its `"lines"` or `"blocks"`, each with its page and its box. With `"table"`, the rows of its [tables](pdf.md#tables), and with `"document"` the values of its [labels](pdf.md#documents-with-labels). |
 
 ### JSON from an API
 

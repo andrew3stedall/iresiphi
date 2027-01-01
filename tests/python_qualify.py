@@ -12,13 +12,14 @@ from pathlib import Path
 import python_support as support
 
 SCRIPT = support.REPO / "scripts" / "ci" / "qualify.py"
-ABIS = ("cp312-cp312", "cp313-cp313")
+ABIS = ("cp312-cp312", "cp313-cp313", "cp314-cp314", "cp315-cp315")
 PANDAS, POLARS = (f"python_files.Files.test_a_{name}_frame_produces_the_csv_result" for name in ("pandas", "polars"))
 NO_ARROW = "columnar dataframe coverage requires PyArrow"
 NO_PANDAS, NO_POLARS = (f"{name} frame coverage requires PyArrow and {name}" for name in ("pandas", "polars"))
 NO_SERVER = "set IRESIPHI_TEST_POSTGRES_SOCKET to the fixture server socket"
 TESTS = ["python_files.Files.test_each_file_type", "python_files.Files.test_an_xlsx_sheet",
-         "python_sqlite.Sqlite.test_a_table", "python_quickstart.Quickstart.test_the_guide_shows_exactly_what_it_prints",
+         "python_sqlite.Sqlite.test_a_table", "python_pdf.Pdf.test_words_parity",
+         "python_quickstart.Quickstart.test_the_guide_shows_exactly_what_it_prints",
          "python_quickstart.Quickstart.test_it_prints_the_same_without_git_or_with_unusual_git_settings"]
 
 
@@ -39,11 +40,11 @@ def evidence(root: Path) -> Path:
     for graph in ("core", "node"):
         (out / "advisories" / f"{graph}.json").write_text(json.dumps({
             "vulnerabilities": {"count": len(findings), "list": findings}, "warnings": {}}))
-    source = out / "dist" / "iresiphi-0.1.0.tar.gz"
+    source = out / "dist" / "iresiphi-0.1.1.tar.gz"
     source.write_bytes(b"source")
     sums = [f"{hashlib.sha256(source.read_bytes()).hexdigest()}  ci-artifacts/dist/{source.name}"]
     for abi in ABIS:
-        wheel = out / "dist" / f"iresiphi-0.1.0-{abi}-manylinux_2_28_x86_64.whl"
+        wheel = out / "dist" / f"iresiphi-0.1.1-{abi}-manylinux_2_28_x86_64.whl"
         wheel.write_bytes(abi.encode())
         sums.append(f"{hashlib.sha256(wheel.read_bytes()).hexdigest()}  ci-artifacts/dist/{wheel.name}")
         (out / "audit" / f"{abi}-show.txt").write_text(
@@ -85,8 +86,8 @@ class Qualify(unittest.TestCase):
         done = qualify(self.out)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn("somehost", done.stdout)
-        self.assertIn("| SQLite | supported | passed (1) | passed (1) |", done.stdout)
-        self.assertIn("| PostgreSQL | experimental | skipped | skipped |", done.stdout)
+        self.assertIn("| SQLite | supported |" + " passed (1) |" * len(ABIS), done.stdout)
+        self.assertIn("| PostgreSQL | experimental |" + " skipped |" * len(ABIS), done.stdout)
         self.assertIn("- Node 22.16.0: 4 tests passed", done.stdout)
         self.assertIn("- Node 24.11.1: 4 tests passed", done.stdout)
 
@@ -99,9 +100,9 @@ class Qualify(unittest.TestCase):
             log.write_text(text.replace("(skipped=4)", "(skipped=2)"))
         done = qualify(self.out)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("| Parquet, Arrow IPC, arrow_table | experimental | passed (1) | passed (1) |", done.stdout)
-        self.assertIn("| arrow_table from pandas | experimental | passed (1) | passed (1) |", done.stdout)
-        self.assertIn("| arrow_table from Polars | experimental | skipped | skipped |", done.stdout)
+        self.assertIn("| Parquet, Arrow IPC, arrow_table | experimental |" + " passed (1) |" * len(ABIS), done.stdout)
+        self.assertIn("| arrow_table from pandas | experimental |" + " passed (1) |" * len(ABIS), done.stdout)
+        self.assertIn("| arrow_table from Polars | experimental |" + " skipped |" * len(ABIS), done.stdout)
         self.assertIn(f"| `{POLARS}` | {', '.join(ABIS)} | {NO_POLARS} |", done.stdout)
         self.assertNotIn(f"`{PANDAS}`", done.stdout)
 
@@ -142,7 +143,7 @@ class Qualify(unittest.TestCase):
         self.refused("job node did not pass")
 
     def test_a_changed_wheel_is_not_recorded(self):
-        (self.out / "dist" / "iresiphi-0.1.0-cp313-cp313-manylinux_2_28_x86_64.whl").write_bytes(b"rebuilt")
+        (self.out / "dist" / "iresiphi-0.1.1-cp313-cp313-manylinux_2_28_x86_64.whl").write_bytes(b"rebuilt")
         self.refused("does not match SHA256SUMS")
 
     def test_a_supported_source_that_was_skipped_is_not_recorded(self):

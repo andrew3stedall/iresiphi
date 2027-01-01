@@ -34,7 +34,8 @@ const FOLLOWING: [usize; 2] = [128, 8];
 fn field_vector(records: &HeldView<'_>, name: &str) -> Option<Vector> {
     let of = |rows: &HeldRows, name: &str| match rows {
         HeldRows::Columns(_) => rows.vector(name),
-        _ => vector_of(rows.iter().map(|record| record.value(name))),
+        #[cfg(test)]
+        HeldRows::Whole(_) => vector_of(rows.iter().map(|record| record.value(name))),
     };
     match records {
         HeldView::Members(members) => members.vector(name, of),
@@ -89,7 +90,7 @@ impl Compared {
         let dates = rel
             .validity
             .as_ref()
-            .filter(|_| rel.range_keys.is_empty())
+            .filter(|v| rel.range_keys.is_empty() && v.date.calculation.is_none())
             .and_then(|validity| {
                 let of = |records, name| {
                     let read = field_vector(records, name)?;
@@ -98,7 +99,7 @@ impl Compared {
                     dates.then_some(read)
                 };
                 Some([
-                    of(sides.left, &validity.date)?,
+                    of(sides.left, &validity.date.name)?,
                     of(sides.right, &validity.valid_from)?,
                     of(sides.right, &validity.valid_to)?,
                 ])

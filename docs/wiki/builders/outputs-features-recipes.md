@@ -127,6 +127,7 @@ iresiphi.build.output(
     *,
     windows: Sequence[dict] = (),
     graduated: Sequence[dict] = (),
+    detail_relationship: str | None = None,
 ) -> dict
 ```
 
@@ -138,6 +139,7 @@ iresiphi.build.output(
 - **`eligibility`** *(optional, default `None`)*: Boolean expression evaluated on the anchor source *before* joins to select the eligible anchor population. On PostgreSQL (and planned on Snowflake) bindings with `placement="prefer_source"` or `"require_source"`, eligibility filters can target the source. Totals and detail aggregates are refused in `eligibility` in every case (`UNSUPPORTED_OPERATION`). Not allowed on population-anchored outputs (use `population(..., filter=...)` instead).
 - **`filter`** *(optional, default `None`)*: Boolean post-lookup row filter expression.
 - **`detail`** *(optional, default `False`)*: If `True`, marks this output as a detail-grain table (preserving finer-grained records linked to parent records, checking `ORPHAN_DETAIL` / `DETAIL_MULTIPLE_PARENTS`). Not allowed on population-anchored outputs.
+- **`detail_relationship`** *(optional)* names the one-to-many relationship that supplies the parent of each detail row. Omit it when exactly one such relationship reaches the anchor.
 - **`group_by`** *(optional, default `()`)*: Sequence of column names (declared in `columns`) to group rows by. When non-empty, the output becomes a grouped summary table; combine with `aggregates`. Not allowed on population-anchored outputs.
 - **`aggregates`** *(optional, default `()`)*: Sequence of grouped-output measure dicts (`GroupAggregate`) computed over each `group_by` group. Each dict has:
   - `name` (`str`, *required*): Output measure column name. It may be the name of a line column that is not in `group_by`: `expr` and the measure's `filter` then read the line column, and the output's `filter` reads the measure.
@@ -146,6 +148,7 @@ iresiphi.build.output(
   - `expr` (`dict`, *required*): Expression evaluated at anchor (line) grain; may reference this output's own line columns (including `"_status"`) via `b.ref(output_id, col_name)`.
   - `filter` (`dict`, *optional*): Per-measure line predicate (excludes lines from this measure only without changing the group population).
   - `context` (`bool`, *optional*, default `False`): Named context reduction for `"min"`/`"max"` of a broadcast value; verifies every non-null value in the group is equal (`CONTEXT_NOT_CONSTANT` otherwise).
+  - `per_line` (`bool`, *optional*, default `False`): For `"sum"`, asserts that a lookup-based charge applies once for each input row.
   - `hidden` (`bool`, *optional*, default `False`): Only `computed` and the output's `filter` read the measure; it is not a result column. It still counts toward `_status`, null counts and evidence.
   See [Aggregates Reference](../expressions/aggregates.md#grouped-output-aggregates-groupaggregate) for details.
 - **`computed`** *(optional, default `()`)*: For grouped outputs only: sequence of [`column()`](#column) dicts calculated after grouping. Each `expr` reads this output's group keys, measures and `_status` as `b.ref(output_id, name)`. It reads no line value (`GRAIN_VIOLATION`) and no other computed column (`INVALID_GROUPING`). A null total gives a null result, and computed columns never change `_status`. The output's `filter` can read them.
@@ -159,7 +162,7 @@ iresiphi.build.output(
   - `order_by` (`list[dict]`, *required*): Sequence of `{"field": str, "descending": bool = False}` ordering keys.
   - `value` (`str`, *optional*): Column name read by `lag`, `lead`, and `running_*`.
   - `offset` (`int`, *optional*, default `1`): Positive integer row offset for `lag` and `lead`.
-- **`graduated`** *(keyword-only, optional, default `()`)*: Sequence of graduated marginal-pricing column dicts evaluating a quantity across a matched `one_to_many` tier schedule. Each dict has `name` (`str`), `quantity` (expression dict), `relationship` (`str`), `lower` (`str`), `upper` (`str`), `rate` (`str`), `bounds` (`"half_open"`, `"inclusive"`, `"upper_inclusive"`, or `"exclusive"`), `scale` (`int`, `0..=38`), and optional `rounding` (`"half_even"` default, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`).
+- **`graduated`** *(keyword-only, optional, default `()`)*: Sequence of graduated marginal-pricing column dicts evaluating a quantity across a matched `one_to_many` tier schedule. Each dict has `name` (`str`), `quantity` (expression dict), `relationship` (`str`), `lower` (`str`), `upper` (`str`), `rate` (`str`), `bounds` (`"half_open"`, `"inclusive"`, `"upper_inclusive"`, or `"exclusive"`), `scale` (`int`, `0..=38`), and optional `rounding` (`"half_even"` default, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, `"half_away_from_zero"`).
 
 ### Returns
 
@@ -330,7 +333,7 @@ iresiphi.build.recipe(
 - **`outputs`** *(required)*: Sequence of [`output()`](#output) declarations.
 - **`relationships`** *(optional, default `()`)*: Sequence of [`relationship()`](relationships.md#relationship) declarations.
 - **`features`** *(optional, default `()`)*: Sequence of [`feature_declaration()`](#feature_declaration) declarations.
-- **`required_capabilities`** *(optional, default `()`)*: Sequence of capability names required by this recipe. Supported capabilities in `0.1.0`:
+- **`required_capabilities`** *(optional, default `()`)*: Sequence of capability names required by this recipe. Supported capabilities in `0.1.1`:
   `"sqlite"`, `"postgres"`, `"population"`, `"allocation"`, `"local"`, `"json"`, `"ndjson"`, `"parquet"`, `"arrow"`, `"csv"`, `"xlsx"`, `"exact_decimal"`, `"date"`, `"lookup"`, `"aggregate"`, `"broadcast"`, `"memory"`, `"bundle"`.
   - Must include `"population"` whenever `populations` is non-empty.
   - Must include `"allocation"` whenever any output has `allocations`.

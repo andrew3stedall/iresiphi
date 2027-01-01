@@ -18,9 +18,29 @@ shapes, and no single one has the answer:
 
 ## Install
 
-You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 or 3.13. A source
-checkout also builds for CPython 3.14. See the [support matrix](support.md) for everything
-else.
+Supported wheels target Linux x86_64 (glibc 2.28 or later) and CPython 3.12 to 3.15.
+Experimental wheels are also published on [PyPI](https://pypi.org/project/iresiphi/) for
+Linux ARM64, macOS Apple Silicon, and Windows x86_64. See the [support matrix](support.md)
+for everything else.
+
+### From PyPI
+
+Copy [`examples/quickstart/fpl.py`](../examples/quickstart/fpl.py) into a new directory, and
+run it directly with [uv](https://docs.astral.sh/uv/) (the script's inline metadata selects
+CPython 3.12 to 3.15 and installs `iresiphi` from PyPI):
+
+```sh
+uv run fpl.py
+```
+
+To add `iresiphi` to a project instead:
+
+```sh
+uv add iresiphi
+```
+
+Or install into a virtual environment (`uv venv --python 3.12 && uv pip install iresiphi`).
+Without `uv`, use `python3.12 -m venv .venv && .venv/bin/pip install iresiphi && .venv/bin/python fpl.py`.
 
 ### From a source checkout
 
@@ -28,32 +48,15 @@ To install from a clone of this repository, you also need Rust 1.94.0 (pinned in
 `rust-toolchain.toml`) and a C compiler. From the repository root:
 
 ```sh
-python3.12 -m venv .venv
-.venv/bin/pip install .
+uv venv --python 3.12
+uv pip install .
 .venv/bin/python examples/quickstart/fpl.py
 ```
 
-Use `python3.13` or `python3.14` for those versions. `pip` invokes the pinned `maturin`
-build backend in `pyproject.toml` to compile the Rust extension; the first source build
-takes several minutes.
-
-### From a release wheel
-
-Take the wheel for your Python and the release's `SHA256SUMS` file from the release
-record, and copy [`examples/quickstart/fpl.py`](../examples/quickstart/fpl.py) from the
-release's source into the same directory:
-
-```sh
-mkdir fpl && cd fpl
-python3.12 -m venv .venv
-grep cp312 SHA256SUMS | sed 's|ci-artifacts/dist/||' | sha256sum -c
-.venv/bin/pip install iresiphi-0.1.0-cp312-cp312-manylinux_2_28_x86_64.whl
-.venv/bin/python fpl.py
-```
-
-`SHA256SUMS` lists every file of the release under `ci-artifacts/dist/`, where the
-release checks built them; the `sed` drops that directory so `sha256sum` checks the
-wheel in the current directory. It must print `OK`.
+Pass `--python 3.13`, `3.14` or `3.15` for those versions (or use `python3.12 -m venv .venv`
+and `.venv/bin/pip install .` without `uv`). `uv` invokes the pinned `maturin` build backend
+in `pyproject.toml` to compile the Rust extension; the first source build takes several
+minutes.
 
 In either setup, the installed package has no Python dependencies.
 

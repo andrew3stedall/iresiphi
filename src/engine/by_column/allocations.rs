@@ -833,6 +833,7 @@ mod tests {
                     ("amount".to_owned(), amount),
                 ];
                 Row {
+                    field_locations: None,
                     fields: fields.into_iter().collect(),
                     raw: Default::default(),
                     reference: reference(partition.to_string()),
@@ -880,6 +881,7 @@ mod tests {
         let allocation: Allocation = serde_json::from_value(allocation).unwrap();
         let amount = ("amount".to_owned(), decimal(10i128.pow(36), 0));
         let quantities = [Row {
+            field_locations: None,
             fields: [amount].into_iter().collect(),
             raw: Default::default(),
             reference: reference("q".into()),

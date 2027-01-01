@@ -251,14 +251,28 @@ pub struct Relationship {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub range_keys: Vec<RangeKey>,
 }
+impl Relationship {
+    /// Equality keys and the values compared with the searched records' bounds.
+    pub(crate) fn matching_inputs(&self) -> impl Iterator<Item = &Key> {
+        self.from_keys
+            .iter()
+            .chain(self.range_keys.iter().map(|range| &range.value))
+            .chain(self.validity.iter().map(|validity| &validity.date))
+    }
+}
 /// One value that the records of a relationship are matched by. A document writes a
 /// field as its name, and a calculation over the record's fields as an expression.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Key {
     /// The field, which may follow another lookup as `relationship.field`. For a
     /// calculation, its formula: what a message or a drawing calls it.
     pub name: String,
     pub calculation: Option<Expr>,
+}
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
 }
 impl From<String> for Key {
     fn from(name: String) -> Self {
@@ -320,10 +334,10 @@ pub enum RangeBounds {
 /// Numeric range qualification on a relationship: matches target rows whose
 /// `[lower, upper]` interval contains `value` under `bounds`. Null `lower` or
 /// `upper` on a target row is an open bound; null `value` never matches.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RangeKey {
-    pub value: String,
+    pub value: Key,
     pub lower: String,
     pub upper: String,
     #[serde(default)]
@@ -339,7 +353,7 @@ pub enum Cardinality {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Validity {
-    pub date: String,
+    pub date: Key,
     pub valid_from: String,
     pub valid_to: String,
 }
@@ -700,6 +714,10 @@ pub struct Output {
     pub group_by: Vec<String>,
     #[serde(default)]
     pub detail: bool,
+    /// The relationship that gives detail rows their parent. Older documents may
+    /// omit it when only one one-to-many relationship reaches the anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_relationship: Option<String>,
     #[serde(default)]
     pub aggregates: Vec<GroupAggregate>,
     /// Columns of a grouped output calculated after grouping, from its group
@@ -782,6 +800,21 @@ names! {
 }
 
 impl Output {
+    pub(crate) fn detail_relationships<'r>(
+        &'r self,
+        recipe: &'r Recipe,
+    ) -> impl Iterator<Item = &'r Relationship> {
+        recipe.relationships.iter().filter(|rel| {
+            self.detail
+                && rel.to == self.anchor
+                && rel.cardinality == Cardinality::OneToMany
+                && self
+                    .detail_relationship
+                    .as_ref()
+                    .is_none_or(|id| *id == rel.id)
+        })
+    }
+
     /// The outputs whose rows this one reads: its anchor, when that is an output,
     /// then each output it stacks.
     pub(crate) fn read_outputs<'r>(
@@ -809,6 +842,7 @@ names! {
         Arrow = "arrow",
         Csv = "csv",
         Xlsx = "xlsx",
+        Pdf = "pdf",
         Sqlite = "sqlite",
         Postgres = "postgres",
         Snowflake = "snowflake",
@@ -1052,6 +1086,8 @@ impl SourceReference {
             at.into()
         } else if let Some((sheet, row)) = at.rsplit_once('!') {
             format!("{sheet} row {row}")
+        } else if at.starts_with("page:") {
+            at.replace(' ', ", ").replace(':', " ")
         } else {
             at.replacen(':', " ", 1)
         };
@@ -1071,6 +1107,29 @@ impl SourceReference {
         }
     }
 }
+names! {
+    /// How a value of a document with pages was read.
+    pub enum TextOrigin {
+        /// From text that the file itself has.
+        Native = "native",
+    }
+}
+/// Where on a page of a document a value comes from. Its fields are in the order of their
+/// names, as in all evidence, so that every format of a bundle has the same text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FieldLocation {
+    /// The left, top, right and bottom edges, from the top left of the visible page,
+    /// in the units that the binding asks for.
+    pub bbox: [String; 4],
+    /// How sure the reader was, from 0 to 1. None for text that was not recognized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
+    pub origin: TextOrigin,
+    /// The number of the page, counted from 1.
+    pub page: u32,
+}
+/// The places that each field of a record comes from, in reading order.
+pub type FieldLocations = crate::record::FieldMap<std::sync::Arc<[FieldLocation]>>;
 /// One source record: typed values and the original projected values, keyed by
 /// field name. Records of one source share their field names
 /// ([`crate::record::FieldMap`]).
@@ -1079,6 +1138,9 @@ pub struct Row {
     pub fields: crate::record::FieldMap<Value>,
     pub reference: SourceReference,
     pub raw: crate::record::FieldMap<serde_json::Value>,
+    /// Only for a record of a document with pages, whose binding keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_locations: Option<FieldLocations>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1108,8 +1170,29 @@ pub struct Limits {
     /// Omitted from serialized JSON when unset so the default profile is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statement_timeout_secs: Option<u64>,
+    /// Pages of one PDF file. Left out of serialized JSON when unset, like the two below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_pages: Option<usize>,
+    /// Bytes that the tables of one PDF file unpack to, and those that one page of it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_stream_bytes: Option<usize>,
+    /// Bytes of text that one page of a PDF shows, as its content has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_tokens: Option<usize>,
 }
 impl Limits {
+    /// Effective number of pages of one PDF file.
+    pub fn pdf_pages(&self) -> usize {
+        self.pdf_pages.unwrap_or(100_000)
+    }
+    /// Effective number of unpacked bytes for the tables, and for each page, of a PDF file.
+    pub fn pdf_stream_bytes(&self) -> usize {
+        self.pdf_stream_bytes.unwrap_or(256 << 20)
+    }
+    /// Effective number of bytes of shown text for each page of a PDF file.
+    pub fn pdf_tokens(&self) -> usize {
+        self.pdf_tokens.unwrap_or(250_000)
+    }
     /// Effective connection timeout for networked connectors.
     pub fn connect_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.connect_timeout_secs.unwrap_or(15).max(1))
@@ -1149,6 +1232,9 @@ impl Default for Limits {
             transfer_keys: 10_000,
             connect_timeout_secs: None,
             statement_timeout_secs: None,
+            pdf_pages: None,
+            pdf_stream_bytes: None,
+            pdf_tokens: None,
         }
     }
 }
@@ -1462,8 +1548,10 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         | "INVALID_PARQUET"
         | "INVALID_ARROW"
         | "INVALID_XLSX"
+        | "INVALID_PDF"
         | "XLSX_QUANTIZATION_REQUIRED"
         | "XLSX_CELL_ERROR"
+        | "XLSX_MERGED_CELL"
         | "FORMULA_CACHE_MISSING"
         | "FORMULA_CACHE_UNCERTAIN"
         | "PRECISION_OVERFLOW"
@@ -1637,6 +1725,9 @@ pub struct GroupAggregate {
     /// path, valid only when every non-null value in each group is equal.
     #[serde(default, skip_serializing_if = "is_false")]
     pub context: bool,
+    /// Charge this value once per input line, even when it uses a broadcast value.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub per_line: bool,
     /// Read by computed columns and the final filter only; not a result column.
     /// It counts toward the group's status and evidence like any other measure.
     #[serde(default, skip_serializing_if = "is_false")]

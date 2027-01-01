@@ -248,7 +248,7 @@ rsp.valid_on(date, valid_from, valid_to)
 
 | Argument | Meaning |
 | --- | --- |
-| `date` | A date or timestamp of the row that looks up. |
+| `date` | A date or timestamp of the row that looks up, or one calculated from its fields, such as `lines.sold.add_days(1)`. |
 | `valid_from` | The target's start date or timestamp (same type as `date`). |
 | `valid_to` | The exclusive end date or timestamp. Null means it has not ended. |
 
@@ -267,7 +267,7 @@ rsp.in_range(value, lower, upper, bounds="half_open")
 
 | Argument | Meaning |
 | --- | --- |
-| `value` | A decimal, integer, date, or timestamp of the row that looks up. |
+| `value` | A decimal, integer, date, or timestamp of the row that looks up, or one calculated from its fields, such as pounds converted to kilograms. |
 | `lower`, `upper` | The ends of the target's band (same type as `value`). Null leaves that end open. |
 | `bounds` | `"half_open"`: `lower <= value < upper`. `"inclusive"`: both ends count. `"upper_inclusive"`: `lower < value <= upper`. `"exclusive"`: neither end counts. |
 

@@ -189,7 +189,12 @@ fn checked_directory(directory: &Path, policy: &Policy) -> Result<PathBuf> {
         ));
     }
     let canonical = std::fs::canonicalize(directory).map_err(io_error)?;
-    if !under_output_root(&canonical, policy) {
+    // Real paths are compared with real paths: Windows spells them in another way.
+    let holds = |root: &PathBuf| {
+        directory.starts_with(root)
+            && std::fs::canonicalize(root).is_ok_and(|root| canonical.starts_with(root))
+    };
+    if !policy.allowed_output_roots.iter().any(holds) {
         return Err(fail(
             "POLICY_DENIED",
             "directory resolves outside approved output roots",
@@ -198,6 +203,10 @@ fn checked_directory(directory: &Path, policy: &Policy) -> Result<PathBuf> {
     let mut current = PathBuf::new();
     for part in directory.components() {
         current.push(part.as_os_str());
+        // A drive by itself is not a file that can be looked up.
+        if matches!(part, std::path::Component::Prefix(_)) {
+            continue;
+        }
         let metadata = std::fs::symlink_metadata(&current).map_err(io_error)?;
         if metadata.file_type().is_symlink() || is_reparse(&metadata) {
             return Err(fail("POLICY_DENIED", "path contains a reparse point"));
@@ -288,6 +297,15 @@ impl Stage {
         if let Some(file) = self.files.iter_mut().find(|file| file.as_str() == from) {
             *file = to.into();
         }
+        Ok(())
+    }
+    /// Take the lock out of a finished stage. Windows moves no directory that holds an
+    /// open file, and the lock is not part of the bundle. Without it, `cleanup_staging`
+    /// still leaves the stage alone.
+    fn unlock(&mut self) -> Result<()> {
+        drop(self.lock.take());
+        std::fs::remove_file(self.path.join(STAGE_LOCK)).map_err(io_error)?;
+        self.files.retain(|file| file != STAGE_LOCK);
         Ok(())
     }
     fn cleanup(&mut self) -> Vec<Leftover> {
@@ -419,6 +437,7 @@ impl<'a> Staged<'a> {
         if flag.load(Ordering::Acquire) {
             return Err(fail("CANCELLED", "cancelled before commit"));
         }
+        self.staging.stage.as_mut().expect("started").unlock()?;
         let from: Vec<u16> = self
             .staging
             .stage

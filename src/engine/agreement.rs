@@ -23,9 +23,6 @@ fn rel_direct_inputs(
             rel_direct_inputs(recipe, path[0], visited, out);
         }
     }
-    if let Some(v) = &rel.validity {
-        out.insert(v.date.clone());
-    }
     if let Some(pm) = &rel.period {
         out.insert(pm.key.clone());
     }

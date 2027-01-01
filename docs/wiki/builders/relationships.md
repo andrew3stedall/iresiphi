@@ -116,7 +116,7 @@ Qualify a [`relationship`](#relationship) by a half-open effective-date or times
 
 ```python
 iresiphi.build.validity(
-    date: str,
+    date: str | dict,
     valid_from: str,
     valid_to: str,
 ) -> dict
@@ -124,7 +124,7 @@ iresiphi.build.validity(
 
 ### Arguments
 
-- **`date`** *(required)*: Name of a [`date_type`](../types/README.md#date_type) or [`timestamp_type`](../types/README.md#timestamp_type) field on the `from_` source.
+- **`date`** *(required)*: Name of a date or timestamp field on `from_`, or an expression of that type calculated from the starting record's fields.
 - **`valid_from`** *(required)*: Name of a matching-type field on the `to` target (inclusive lower bound).
 - **`valid_to`** *(required)*: Name of a matching-type field on the `to` target (exclusive upper bound). May be `nullable=True`; a null `valid_to` means an open-ended upper bound (`valid_from <= date`).
 
@@ -170,7 +170,7 @@ Qualify a [`relationship`](#relationship) by matching a value on `from_` against
 
 ```python
 iresiphi.build.range_key(
-    value: str,
+    value: str | dict,
     lower: str,
     upper: str,
     bounds: str = "half_open",
@@ -179,7 +179,7 @@ iresiphi.build.range_key(
 
 ### Arguments
 
-- **`value`** *(required)*: Ordered ([`decimal_type`](../types/README.md#decimal_type), [`int64_type`](../types/README.md#int64_type), [`date_type`](../types/README.md#date_type), or [`timestamp_type`](../types/README.md#timestamp_type)) field name on `from_`.
+- **`value`** *(required)*: Ordered field name on `from_` or an expression in the same types calculated from the starting record's fields.
 - **`lower`** *(required)*: Matching-type lower-bound field name on `to`.
 - **`upper`** *(required)*: Matching-type upper-bound field name on `to`.
 - **`bounds`** *(optional, default `"half_open"`)*: Interval inclusivity mode:

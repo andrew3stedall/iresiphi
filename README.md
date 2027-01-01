@@ -4,22 +4,36 @@
 
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
-Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview, so install it from a source checkout (or from a release wheel). The [quickstart](docs/quickstart.md) goes from a clean install to finished tables from a public API. The [support matrix](docs/support.md) lists the supported platforms, sources and limits. For complete API documentation covering every class, method, property, parameter and example, see the separate [Python developer reference](docs/wiki/README.md) and [TypeScript / Node.js developer reference](docs/wiki-ts/README.md).
+Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.1 is an alpha developer preview. The [quickstart](docs/quickstart.md) goes from a clean install to finished tables from a public API. The [support matrix](docs/support.md) lists the supported platforms, sources and limits. For complete API documentation covering every class, method, property, parameter and example, see the separate [Python developer reference](docs/wiki/README.md) and [TypeScript / Node.js developer reference](docs/wiki-ts/README.md).
 
 ## Install
 
-Iresiphi is not yet published to PyPI, npm or crates.io. You need Linux x86_64 (glibc 2.28 or later), Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler to build from a checkout. See [Windows source builds](docs/windows.md) for experimental Windows instructions.
+The Python package is on [PyPI](https://pypi.org/project/iresiphi/) (wheels for CPython 3.12 to 3.15 on Linux x86_64, plus experimental wheels for Linux ARM64, macOS Apple Silicon, and Windows x86_64). The npm package and the Rust crate are not published yet. To build from a checkout instead, you need Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler. See [Windows source builds](docs/windows.md) for experimental Windows source-build instructions.
 
-### Python (3.12 to 3.14)
+### Python (3.12 to 3.15)
 
-From the repository root:
+Add `iresiphi` to a project with [uv](https://docs.astral.sh/uv/):
 
 ```sh
-python3.12 -m venv .venv
-.venv/bin/pip install .
+uv add iresiphi
 ```
 
-Use `python3.13` or `python3.14` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels target CPython 3.12 and 3.13 only; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding). If you have a prebuilt release wheel, follow the [quickstart](docs/quickstart.md#install).
+Or run a standalone script directly without creating a project (its inline script metadata fetches `iresiphi` from PyPI):
+
+```sh
+uv run examples/quickstart/fpl.py
+```
+
+Or install into a virtual environment:
+
+```sh
+uv venv --python 3.12
+uv pip install iresiphi
+```
+
+(If you use `pip` instead of `uv`, run `pip install iresiphi`.)
+
+To build from a checkout instead, run `uv pip install .` (or `uv pip install -e .` for an editable install while developing) from the repository root. Pass `--python 3.13`, `3.14` or `3.15` to `uv venv` for those versions. Release wheels target CPython 3.12 to 3.15; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding).
 
 ### TypeScript / Node.js (Node 22 or 24)
 
@@ -49,9 +63,13 @@ The Fantasy Premier League (FPL) API needs no key. Its live scores are nested th
 
 ### Python
 
-This is [`examples/quickstart/fpl.py`](examples/quickstart/fpl.py). It needs no other package, and writes no files.
+This is [`examples/quickstart/fpl.py`](examples/quickstart/fpl.py). Run it with `uv run examples/quickstart/fpl.py` — it needs no other package, and writes no files.
 
 ```python
+# /// script
+# requires-python = ">=3.12,<3.16"
+# dependencies = ["iresiphi"]
+# ///
 """Season totals and a 3-game rolling average of FPL points, straight from the API."""
 import json
 import sys
@@ -332,10 +350,11 @@ The Python and TypeScript API references live in separate locations. Each docume
 - [Trace a result back to its inputs](docs/reconciliation.md) through the evidence a run records.
 - [Dataset modeling guide](docs/modeling.md) explains grain, relationships and status in three scenarios.
 - [Explicit populations and allocation](docs/allocation.md) explains calendar-month populations, completeness and conservation-checked allocation.
+- [PDF sources](docs/pdf.md) covers reading the words, lines, blocks and tables of PDF files (experimental).
 - [SQLite sources](docs/sqlite.md) covers reading ordinary rowid tables from SQLite files.
 - [Support matrix](docs/support.md) states what the release supports and how each claim is checked; the [preview guide](docs/preview.md) describes every feature and limit.
 - [Recipe documents and builders](docs/builders.md) is for writing the `.iresiphi` document directly from Python dictionaries.
-- [Releasing](docs/release.md) covers qualification, the rehearsal, publishing and yanking. The [0.1.0 records](docs/release/0.1.0/README.md) hold the evidence.
+- [Releasing](docs/release.md) covers qualification, the rehearsal, publishing and yanking. The [0.1.1 records](docs/release/0.1.1/README.md) hold the evidence.
 
 ## Design direction
 
@@ -426,14 +445,13 @@ The Node.js 22 and 24 bindings are [built from source](docs/node.md).
 
 [SQLite sources](docs/sqlite.md) covers reading ordinary rowid tables from SQLite files into the local executor.
 
-The 0.1.0 Rust/Python developer preview is implemented but has not been published
-to crates.io or PyPI. The [support matrix](docs/support.md) states what a release
-candidate supports and how it is qualified. The [preview guide](docs/preview.md)
-describes the scope and remaining limitations. The [developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2)
+The 0.1.1 Python developer preview is published on [PyPI](https://pypi.org/project/iresiphi/).
+The Rust crate (`crates.io`) and Node.js package (`npm`) are not published yet. The
+[support matrix](docs/support.md) states what the release supports and how it is
+qualified. The [preview guide](docs/preview.md) describes the scope and remaining
+limitations. The [developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2)
 tracks preview decisions; its resolution comments govern preview contracts, while
 the design direction above preserves broader product intent.
-
-The package name `iresiphi` returned no package record in direct checks of PyPI, npm, and crates.io on 11 November 2026. Registry availability can change, and this does not reserve the name.
 
 ## Name
 
@@ -454,10 +472,10 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 
 ## Checks
 
-There is no GitHub CI. `scripts/ci/local.sh` runs the formatting, Rust, workload,
-wheel and Node checks on an x86_64 Linux machine. A passing run is not required
-to merge. ARM is not tested in local CI or supported for release wheels; see the
-[support matrix](docs/support.md) for experimental source-build platforms and
+`scripts/ci/local.sh` runs the formatting, Rust, workload, wheel and Node checks on an
+x86_64 Linux machine. A passing run is not required to merge. A GitHub workflow, started
+by hand, builds and tests the wheels for Linux x86_64 and ARM64, macOS arm64 and Windows
+x86_64. See the [support matrix](docs/support.md) for the status of each platform and
 [Local checks](docs/ci.md) for the jobs.
 
 ## License

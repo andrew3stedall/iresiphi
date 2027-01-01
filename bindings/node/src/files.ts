@@ -20,6 +20,7 @@ import type {Binding, Data, InMemory, Unnamed} from '../runtime';
 
 /** What a file writes around the digits of a number. `negative` is how it marks one below zero, beside a minus in front. */
 export interface NumberFormat {
+  percent?: 'fraction';
   thousands?: ',' | '.' | ' ' | "'"; decimal?: '.' | ','; symbol?: string; negative?: 'minus' | 'brackets' | 'trailing_minus';
 }
 
@@ -221,6 +222,194 @@ export function sqlite(path: string, options: {table?: string; timezone?: string
   const {table, timezone} = checked(options, ['table', 'timezone']);
   return file(path, 'sqlite', {table, timezone});
 }
+
+/** How a PDF is read, whatever its records are. */
+type PdfText = {
+  /** Only text that the file itself has is read. */
+  ocr: 'never';
+  /** Whether the evidence says where on the page each field comes from. It does unless this is false, which takes less memory. */
+  fieldBboxes?: boolean;
+  /** Places are in points with 2 decimal places, or parts of the visible page from 0 to 1, with 6. Points when left out. */
+  units?: 'points' | 'normalized';
+};
+
+/** A whole number, or the text of a decimal such as `'2.5'`. A number with a fraction is refused, as it is not exact. */
+export type Length = number | string;
+
+/** The left, top, right and bottom edges, from the top left of the visible page, in `units`. */
+export type Box = readonly [Length, Length, Length, Length];
+
+/** How a table goes on over several pages: not at all, where its names are there again, or where its columns are at the same places. */
+export type Continuation = 'none' | 'repeated_header' | 'same_columns';
+/** What divides the columns or rows of a table. */
+export type TableStrategy = 'lines' | 'lines_strict' | 'text' | 'explicit';
+
+/** Which tables of a PDF are read, and how. */
+export type PdfTableOptions = PdfText & {
+  /** Each row of a table is a record. */
+  mode: 'table';
+  /** The first row with names, from 1. The rows above it are not read. */
+  headerRow?: number;
+  /** How many rows the names have. A heading over several columns is joined to those below it, as `Price / Unit`. */
+  headerRows?: number;
+  /**
+   * How the table writes names for which the recipe has others, as `{item: 'Item code'}`. Or a list
+   * with the names of all columns from the left, for tables without a row of names, where `null` is
+   * a column that is not read.
+   */
+  columns?: readonly (string | null)[] | {readonly [name: string]: string};
+  /** The columns in which each row that a merged cell covers has its value. In others only the first has it. */
+  repeatedColumns?: readonly string[];
+  /** The columns whose text can go on over several lines of a row, for rows without lines between them. */
+  wrappedColumns?: readonly string[];
+  leaveOut?: LeaveOut;
+  /** Whether the first table of a page goes on with the last one of the page before. */
+  continuation?: Continuation;
+  /** The row where a table ends, by its text. That row and what is below it are not read. */
+  stopAt?: LeaveOut;
+  /**
+   * The labels of the document that its rows have too, such as an invoice number above the table.
+   * A `header` field of the source is one of them also when it is not here. They repeat on every
+   * row, so adding them up is refused.
+   */
+  labels?: Labels;
+  /** The label that has another value for each document of a file. */
+  startsAt?: string;
+  /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
+  pages?: readonly (number | string)[];
+  /** Read only this table of each page, from 1. */
+  tableIndex?: number;
+  /** Read only what is in this box, and cut lines at its edges. */
+  crop?: Box;
+  /** Read only words and lines that are completely in this box. */
+  withinBbox?: Box;
+  /** Read only words and lines that are completely outside of this box. */
+  outsideBbox?: Box;
+  /**
+   * What divides the columns. `lines_strict` leaves out the sides of colored areas, `text` takes
+   * the space between texts, and `explicit` the places in `explicitVerticalLines`.
+   */
+  verticalStrategy?: TableStrategy;
+  /** The same for the rows. */
+  horizontalStrategy?: TableStrategy;
+  /** Places from the left of the visible page, in `units`. */
+  explicitVerticalLines?: readonly Length[];
+  /** Places from its top. */
+  explicitHorizontalLines?: readonly Length[];
+  /** In points, 3 when left out: lines so close beside each other are one, */
+  snapTolerance?: Length;
+  /** lines with such a gap go on with each other, */
+  joinTolerance?: Length;
+  /** lines that end so far from another one still meet it, */
+  intersectionTolerance?: Length;
+  /** and shorter lines do not count. */
+  edgeMinLength?: Length;
+} & Formats;
+
+/** Where a value is from its label. */
+export type LabelDirection = 'right' | 'below' | 'left' | 'above';
+/** How a label of a document is found, and its value. */
+export type LabelRule = {
+  /** To the right when left out. */
+  direction?: LabelDirection;
+  /** The nearest and the furthest place of the value from the label, and from where to where across that, in `units`. */
+  box?: Box;
+  /** A fixed rectangle on the first page of the document, in binding units. */
+  area?: Box;
+  /** Start the search area below this text landmark on the page. */
+  below?: string | readonly string[];
+  /** End the search area above this text landmark on the page. */
+  above?: string | readonly string[];
+  /** Start the search area to the right of this text landmark on the page. */
+  rightOf?: string | readonly string[];
+  /** End the search area to the left of this text landmark on the page. */
+  leftOf?: string | readonly string[];
+  /** The most lines the value has. Defaults to all lines for an area or relative bounds, and 1 for a label. */
+  lines?: number;
+  /** The text before which the value ends. */
+  stopAt?: string;
+  /** Picks the value of what is there: its group if it has one, or else all that it matches. */
+  valueRegex?: string;
+  /** Which one counts when the label is there several times. With `only`, all have to say the same. */
+  take?: 'only' | 'first' | 'last';
+} & ({
+  /** How the page writes the label, when that is not the name that the recipe reads. */
+  text?: string | readonly string[]; regex?: undefined;
+} | {
+  /** A pattern for the label, in place of `text`. */
+  regex: string; text?: undefined;
+});
+
+/** Where the value of each label is, by the name that a field reads. */
+export type Labels = {readonly [label: string]: LabelDirection | LabelRule};
+
+/** Which labels of the documents in a PDF are read, and how. */
+export type PdfDocumentOptions = PdfText & {
+  /** Each file is a record, or each part of it that `startsAt` tells apart. A field reads a label by its name. */
+  mode: 'document';
+  /** Where the values are of labels that do not have them to the right. */
+  labels?: Labels;
+  /** The label that has another value for each document of a file. */
+  startsAt?: string;
+  /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
+  pages?: readonly (number | string)[];
+  /** Read only what is in this box. */
+  crop?: Box;
+  /** Read only words that are completely in this box. */
+  withinBbox?: Box;
+  /** Read only words that are completely outside of this box. */
+  outsideBbox?: Box;
+} & Formats;
+
+/** How a PDF is read. */
+export type PdfOptions = PdfTableOptions | PdfDocumentOptions | PdfText & {
+  /** What is a record: each word, line or block. */
+  mode: 'words' | 'lines' | 'blocks';
+};
+
+/**
+ * The words, lines or blocks of PDF files, the rows of their tables, or whole documents with the
+ * values of their labels, each a record with its page and its box.
+ *
+ * Experimental. Invisible text is left out, so a scan that was made searchable gives no
+ * words and no error. See docs/pdf.md.
+ */
+export function pdf(path: Files, options: PdfOptions): Binding {
+  const {mode, ocr, fieldBboxes = true, units = 'points', ...others} = checked(options, [
+    'mode', 'ocr', 'fieldBboxes', 'units', ...options.mode === 'table' ? [...tableAllowed, ...formatsAllowed] : [],
+    ...options.mode === 'document' ? [...documentAllowed, ...formatsAllowed] : []]);
+  const settings = {mode, ocr, field_bboxes: fieldBboxes, units};
+  if (options.mode === 'document') {
+    const document = others as Omit<PdfDocumentOptions, keyof PdfText | 'mode'>;
+    return file(path, 'pdf', {
+      ...settings, labels: document.labels && rules(document.labels), starts_at: document.startsAt, pages: document.pages,
+      crop: document.crop, within_bbox: document.withinBbox, outside_bbox: document.outsideBbox, ...written(document)});
+  }
+  if (options.mode !== 'table') return file(path, 'pdf', settings);
+  const table = others as Omit<PdfTableOptions, keyof PdfText | 'mode'>;
+  return file(path, 'pdf', {
+    ...settings, header_row: table.headerRow, header_rows: table.headerRows, columns: table.columns,
+    repeated_columns: table.repeatedColumns, wrapped_columns: table.wrappedColumns, leave_out: table.leaveOut,
+    continuation: table.continuation, stop_at: table.stopAt, labels: table.labels && rules(table.labels), starts_at: table.startsAt, pages: table.pages, table_index: table.tableIndex,
+    crop: table.crop, within_bbox: table.withinBbox, outside_bbox: table.outsideBbox,
+    vertical_strategy: table.verticalStrategy, horizontal_strategy: table.horizontalStrategy,
+    explicit_vertical_lines: table.explicitVerticalLines, explicit_horizontal_lines: table.explicitHorizontalLines,
+    snap_tolerance: table.snapTolerance, join_tolerance: table.joinTolerance,
+    intersection_tolerance: table.intersectionTolerance, edge_min_length: table.edgeMinLength, ...written(table)});
+}
+/** The rules of labels with the names that a binding has for their parts. */
+const rules = (labels: Labels) => Object.fromEntries(Object.entries(labels).map(([name, rule]) => {
+  if (rule === null || typeof rule !== 'object') return [name, rule];
+  const {stopAt, valueRegex, rightOf, leftOf, ...others} = checked(rule, [
+    'direction', 'text', 'regex', 'box', 'area', 'below', 'above', 'rightOf', 'leftOf', 'lines', 'stopAt', 'valueRegex', 'take']);
+  const all = Object.entries({...others, right_of: rightOf, left_of: leftOf, stop_at: stopAt, value_regex: valueRegex});
+  return [name, Object.fromEntries(all.filter(([, value]) => value !== undefined))];
+}));
+const documentAllowed = ['labels', 'startsAt', 'pages', 'crop', 'withinBbox', 'outsideBbox'];
+const tableAllowed = [
+  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'wrappedColumns', 'leaveOut', 'continuation', 'stopAt', 'labels', 'startsAt', 'pages', 'tableIndex', 'crop',
+  'withinBbox', 'outsideBbox', 'verticalStrategy', 'horizontalStrategy', 'explicitVerticalLines', 'explicitHorizontalLines',
+  'snapTolerance', 'joinTolerance', 'intersectionTolerance', 'edgeMinLength'];
 
 /** Bind a PostgreSQL table by Unix socket path or PostgreSQL URI. TCP requires an explicit database target allowlist. */
 export const postgres = (socket: string, options: {

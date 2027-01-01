@@ -52,6 +52,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`period`](writing/README.md#field-helpers) | Authoring | Declare the period field of a population record (any calendar). |
 | [`plan`](functions/README.md#plan) | Runtime | Create a deferred `Pipeline` without opening files. |
 | [`population`](writing/README.md#population) | Authoring | Declare an explicit recipient × period population `Row`. |
+| [`pdf`](functions/README.md#pdf) | File Binding | *(Experimental)* Bind the words, lines, blocks, table rows or labels of PDF files. |
 | [`postgres`](functions/README.md#postgres) | File Binding | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
 | [`readBundle`](functions/README.md#readbundle) | Runtime | Asynchronously read all tables from a committed output bundle directory. |
 | [`recipe`](writing/README.md#recipe) | Authoring | Compile one or more `Output`s into a validated `Recipe`. |
@@ -90,7 +91,7 @@ Complete alphabetical index of every public class, handle type, function, method
 
 See [Types & Document Schema](types/README.md) for definitions of:
 
-- **Scalars & Data**: `Scalar`, `Kind`, `Constant`, `Operand`, `Data`, `RecordData`
-- **Runtime & Inspection**: `Binding`, `Bindings`, `InMemory`, `JsonInput`, `Policy`, `PolicyOptions`, `RunSettings`, `Diagnostic`, `Files`, `Formats`, `NumberFormat`, `LeaveOut`, `Unnamed`, `Contents`, `TableContents`, `ColumnContents`, `Reading`, `Note`, `StoredAs`
+- **Scalars & Data**: `Scalar`, `Kind`, `Constant`, `Operand`, `Data`, `RecordData`, `EvidenceRecord`, `FieldLocation`, `FieldLocations`
+- **Runtime & Inspection**: `Binding`, `Bindings`, `InMemory`, `JsonInput`, `Policy`, `PolicyOptions`, `RunSettings`, `Diagnostic`, `Files`, `PdfOptions`, `PdfTableOptions`, `PdfDocumentOptions`, `LabelRule`, `LabelDirection`, `Length`, `Box`, `Formats`, `NumberFormat`, `LeaveOut`, `Unnamed`, `Contents`, `PdfPages`, `PageGroup`, `PageContent`, `ProposedLabel`, `TableContents`, `DrawnTable`, `ColumnContents`, `Reading`, `Note`, `StoredAs`
 - **Authoring**: `FieldOptions`, `Fields`, `Places`, `Layout`, `AnyRows`, `RowOf`, `Matching`, `MatchingPairs`, `When`, `Where`, `Average`, `PercentileOptions`, `Division`, `Columns`, `Column`, `AnyOutput`, `KeyColumns`, `WindowSpec`
 - **Document (`document.d.ts`)**: `DataType`, `TaggedValue`, `Rounding`, `RangeBounds`, `Calendar`, `TruncateUnit`, `AggregateFunction`, `OrderStatistic`, `WindowFunction`, `WindowColumn`, `Expression`, `SourceDeclaration`, `RelationshipDeclaration`, `PopulationDeclaration`, `AllocationDeclaration`, `OutputDeclaration`, `RecipeDocument`

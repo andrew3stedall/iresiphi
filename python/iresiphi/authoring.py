@@ -29,7 +29,7 @@ type On = Mapping[str, Expr] | Sequence[tuple[str | Expr, Expr]]
 """What rows match on: each target field and its value, or pairs of a target's key and its value."""
 
 _NUMBERS = ("decimal", "int64")
-_ROUNDINGS = ("half_even", "toward_zero", "ceiling", "away_from_zero")
+_ROUNDINGS = ("half_even", "toward_zero", "ceiling", "away_from_zero", "half_away_from_zero")
 # How this module's vocabulary names each type of the recipe format.
 _KINDS = {"string": "text", "int64": "integer"}
 
@@ -149,8 +149,10 @@ class Expr:
     def round(self, scale: int, rounding: str = "half_even") -> Expr:
         """Round to ``scale`` decimal places.
 
-        An exact half goes to the even digit, so 0.125 becomes 0.12. The other values of
-        ``rounding`` are ``"toward_zero"``, ``"ceiling"`` and ``"away_from_zero"``."""
+        An exact half goes to the even digit, so 0.125 becomes 0.12. With
+        ``"half_away_from_zero"``, which is how many invoices round, it becomes 0.13. The
+        other values of ``rounding`` round in one direction: ``"toward_zero"``,
+        ``"ceiling"`` and ``"away_from_zero"``, with which 0.121 becomes 0.13."""
         if self._kind != "decimal":
             raise TypeError(f"{self} is {_kind(self)}; only a decimal is rounded")
         _rounds(scale, rounding)
@@ -398,13 +400,16 @@ class Expr:
 
     # -- totals --------------------------------------------------------------
 
-    def sum(self, where: Expr | None = None) -> Expr:
+    def sum(self, where: Expr | None = None, *, per_line: bool = False) -> Expr:
         """Add this value up over detail rows, or over the rows of a group.
 
-        ``where`` picks the rows that count toward this total only."""
+        ``where`` picks the rows that count toward this total only. Set ``per_line=True``
+        when the charge applies once per row of an output, even if it uses a lookup."""
         if self._kind not in _NUMBERS:
             raise TypeError(f"{self} is {_kind(self)}, not a number to sum")
-        return _total("sum", self, self._scope, where)
+        if not isinstance(per_line, bool):
+            raise TypeError("per_line must be a boolean")
+        return _total("sum", self, self._scope, where, per_line=per_line)
 
     def min(self, where: Expr | None = None) -> Expr:
         """The smallest value over detail rows, or over the rows of a group."""
@@ -640,7 +645,7 @@ _COUNTS = ("count_records", "count_non_null")
 
 
 def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr | None,
-           context: bool = False, order_statistic: dict[str, Any] | None = None) -> Expr:
+           context: bool = False, order_statistic: dict[str, Any] | None = None, *, per_line: bool = False) -> Expr:
     text = f"{value}.{function}()"
     if scope is None or scope.parent is None:
         raise TypeError(f"{value} has one value per row, so there is nothing to total; "
@@ -661,10 +666,20 @@ def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr 
             if repeats == "window":
                 raise TypeError(f"{value} comes from a window, whose columns are not totalled; total a column of the "
                                 "output the window is over, or count the rows with count()")
-            raise TypeError(f"{value} comes from a lookup, so rows repeat it; read the one value they share with "
-                            ".single(), or total it in an output of the rows it comes from")
+            if repeats == "context" and per_line:
+                raise TypeError(f"{value} already reduced a context value; sum the original charges by line")
+            if not per_line:
+                if function == "sum":
+                    raise TypeError(f"{value} comes from a lookup, so rows may repeat part of its value. Use "
+                                    ".sum(per_line=True) if the charge applies once per line, or sum at its original grain")
+                raise TypeError(f"{value} comes from a lookup, so rows repeat it; read the one value they share with "
+                                ".single(), or total it in an output of the rows it comes from")
         declared = {"op": "total", "function": function, "value": reads, "where": condition, "context": context}
+        if per_line:
+            declared["per_line"] = True
     else:
+        if per_line:
+            raise TypeError("per_line applies to a sum of output rows")
         for part in (value, where):
             if part is not None and part._uses:
                 raise TypeError(f"a total over detail rows reads their own fields, and {part} reads a lookup or another "
@@ -709,7 +724,7 @@ def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
             return _owner(lines._columns[declared["field"]]._declared, lines._summarises)
         return "lookup" if declared["path"] else "row"
     if op == "total" and declared["context"]:
-        return "lookup"
+        return "context"
     if op in ("aggregate", "total", "allocate"):
         return "row"
     if op == "divide":
@@ -720,7 +735,7 @@ def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
     owners = {_owner(part, lines) for part in parts}
     if "row" in owners and op in _OWNED_BY_ONE:
         return "row"
-    return next((owner for owner in ("window", "lookup", "row") if owner in owners), None)
+    return next((owner for owner in ("window", "context", "lookup", "row") if owner in owners), None)
 
 
 def count(what: Record | Output | Expr, where: Expr | None = None) -> Expr:
@@ -790,7 +805,7 @@ def status(rows: Output | None = None) -> Expr:
     A grouped row is ``"unresolved"`` when any of its rows did not resolve, and otherwise
     ``"incomplete"`` when a total left out a null.
     ``status() != "matched"`` finds every row with a problem, whichever word it has. A word
-    that a row cannot have is not an error, and finds none."""
+    that a row cannot have finds none, and gives an ``IMPOSSIBLE_STATUS`` warning."""
     if rows is None:
         return Expr("string", {"op": "status"}, "status()")
     return Expr("string", b.ref(rows._id, "_status"), f"status({rows._id})", rows._scope)
@@ -1037,8 +1052,10 @@ class Record:
                                   strict=strict)
         for condition in conditions:
             mine = self._key(condition.mine, condition.name)
-            if not isinstance(mine, str):
+            if not isinstance(mine, str) and condition.key == "period":
                 raise TypeError(f"{condition.name}: {condition.mine} is calculated, and this condition reads a field")
+            if not isinstance(mine, str) and any(step not in self._path for step in condition.mine._uses):
+                raise TypeError(f"{condition.name}: calculate the value from fields of {ours.id}")
             uses += condition.mine._uses
             for value in condition.theirs:
                 if (not isinstance(value, Expr) or value._scope != target._scope
@@ -1468,7 +1485,8 @@ def _row_output(id: str, rows: Record, columns: dict[str, Expr], eligible: Expr 
     complete = sorted({step.id for step in uses if step.complete and step.origin is anchor})
     return Output(id, columns, b.output(
         id, anchor.id, plain, eligibility=conditions.get("eligible"), filter=conditions.get("filter"),
-        detail=scope.through is not None, complete=complete, allocations=allocations, graduated=tiers), anchor, uses)
+        detail=scope.through is not None, detail_relationship=scope.through.id if scope.through else None,
+        complete=complete, allocations=allocations, graduated=tiers), anchor, uses)
 
 
 def _belongs(value: Expr, scope: _Scope, what: str) -> None:
@@ -1547,6 +1565,8 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
             declared["filter"] = _replace(total["where"], line_value)
         if total["context"]:
             declared["context"] = True
+        if total.get("per_line"):
+            declared["per_line"] = True
         if "order_statistic" in total:
             declared["order_statistic"] = total["order_statistic"]
         measures.append({**declared, **hidden})

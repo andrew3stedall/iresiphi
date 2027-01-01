@@ -6,8 +6,10 @@ use super::{
     formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     io_error,
     leave_out::{LEAVE_OUT, LeaveOut},
+    pdf_settings::{check_pdf_binding, pdf_settings},
     xlsx_settings::XLSX_SETTINGS,
 };
+use crate::columns::PageUnits;
 use crate::model::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -100,11 +102,16 @@ pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error
 /// A binding says no more than its reader uses: an unknown (for example misspelt) setting
 /// fails rather than being ignored.
 pub(super) fn check_settings(binding: &Binding) -> Result<()> {
+    if binding.adapter == Adapter::Pdf {
+        check_pdf_binding(binding)?;
+        return check_files(binding);
+    }
     check_files(binding)?;
     let known: &[&str] = match binding.adapter {
         Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => VALUE_SETTINGS,
         Adapter::Csv => CSV_SETTINGS,
         Adapter::Xlsx => XLSX_SETTINGS,
+        Adapter::Pdf => unreachable!("its settings depend on its mode"),
         Adapter::Sqlite => &["table", TIMEZONE],
         Adapter::Postgres => super::postgres::SETTINGS,
         Adapter::Snowflake => &["profile", "database", "schema", "table", TIMEZONE],
@@ -165,6 +172,11 @@ pub(crate) fn declared_format(
         };
         declared.insert(key.clone(), value);
     }
+    if binding.adapter == Adapter::Pdf {
+        let settings = pdf_settings(binding)?.describe();
+        let settings = settings.into_iter();
+        declared.extend(settings.map(|(key, value)| (key.to_owned(), value)));
+    }
     Ok((!declared.is_empty()).then(|| declared.into()))
 }
 
@@ -186,6 +198,13 @@ pub(crate) fn declared_format_in_words(
             let encoding = TextEncoding::from_binding(binding)?;
             words.push(("Encoding", encoding.name().to_owned()));
         }
+    }
+    if binding.adapter == Adapter::Pdf {
+        let coordinates = match pdf_settings(binding)?.units {
+            PageUnits::Points => "In points from the top left of the page",
+            PageUnits::Normalized => "From 0 to 1 across and down the page",
+        };
+        words.push(("Coordinates", coordinates.to_owned()));
     }
     let left_out = LeaveOut::from_binding(binding)?.in_words();
     words.extend(left_out.map(|rows| ("Left out", rows)));
@@ -212,6 +231,7 @@ pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json
         | Adapter::Ndjson
         | Adapter::Csv
         | Adapter::Xlsx
+        | Adapter::Pdf
         | Adapter::Parquet
         | Adapter::Arrow => serde_json::json!({
             "location": "local", "typed_read": true,

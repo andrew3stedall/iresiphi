@@ -334,10 +334,8 @@ impl<'p> Line<'p, '_> {
 
     /// The line a detail record belongs to, added to its values as `_parent`.
     fn parent(&mut self, values: &mut BTreeMap<String, Value>) -> Option<SourceReference> {
-        let through = self.plan.parents.as_ref()?.iter();
-        let found: Vec<_> = through
-            .flat_map(|(rel, parents)| parents[self.index].iter().map(move |&line| (rel, line)))
-            .collect();
+        let (rel, parents) = self.plan.parents.as_ref()?;
+        let found = &parents[self.index];
         let (status, detail) = match found.len() {
             1 => (RowStatus::Matched, None),
             0 => (RowStatus::Unmatched, Some("no parent line".to_string())),
@@ -355,7 +353,7 @@ impl<'p> Line<'p, '_> {
         );
         let mut reference = None;
         let mut parent = Value::Null;
-        if let [(rel, index)] = found.as_slice() {
+        if let [index] = found {
             let row = self.plan.inputs.records.record(&rel.from, *index as usize);
             parent = Value::String {
                 value: self.plan.parent(rel, Held::Whole(&row)).into(),

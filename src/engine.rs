@@ -292,9 +292,15 @@ impl ExecutionContext {
             "static",
             "version, references, types, named paths, grain and capabilities",
         );
-        let expanded = crate::validation::expand(recipe);
+        let warnings = report.warnings;
+        // Checked again where the bindings say that some fields repeat.
+        let bound = match crate::validation::as_bound(recipe, bindings) {
+            Ok(bound) => bound,
+            Err(error) => return finish_failed(id, error, started, recipe, policy, &progress),
+        };
+        let expanded = crate::validation::expand(&bound);
         let ran = execute(
-            recipe,
+            &bound,
             &expanded,
             bindings,
             policy,
@@ -304,7 +310,8 @@ impl ExecutionContext {
         );
         progress.settle();
         match ran {
-            Ok(run) => {
+            Ok(mut run) => {
+                run.diagnostics.splice(0..0, warnings);
                 let manifest = success_manifest(&id, recipe, policy, &progress, &run, started);
                 RunReport {
                     run_id: id,
@@ -466,6 +473,7 @@ fn execute(
 
     let reading = Instant::now();
     let sources = read_sources(declared, bindings, policy, cancel, progress)?;
+    diagnostics.extend(reading::truncated_pdf_labels(progress));
     let validating = Instant::now();
     let rows_read = sources.values().map(HeldRows::len).sum::<usize>();
     report_reading(rows_read, progress);

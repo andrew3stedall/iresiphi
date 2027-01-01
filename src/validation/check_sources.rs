@@ -129,19 +129,17 @@ fn check_ends(r: &Recipe, rel: &Relationship, subject: &str, faults: &mut Faults
 
 /// The key fields of both ends pair up and have equal types.
 fn check_keys(r: &Recipe, rel: &Relationship, subject: &str, faults: &mut Faults) {
-    if (rel.from_keys.is_empty() && rel.range_keys.is_empty())
+    if (rel.from_keys.is_empty() && rel.range_keys.is_empty() && rel.validity.is_none())
         || rel.from_keys.len() != rel.to_keys.len()
     {
         let why = "keys must be nonempty and same length";
         faults.fail(subject, error("INVALID_RELATIONSHIP", why));
         return;
     }
-    let ranges = rel.range_keys.iter().map(|range| &range.value);
-    let date = rel.validity.iter().map(|validity| &validity.date);
     let period = rel.period.iter().map(|period| &period.key);
-    let names = check_key_names(rel, &rel.from_keys, ranges.chain(date).chain(period));
+    let names = check_key_names(rel, rel.matching_inputs(), period);
     faults.check(subject, names);
-    let names = check_key_names(rel, &rel.to_keys, std::iter::empty());
+    let names = check_key_names(rel, rel.to_keys.iter(), std::iter::empty());
     faults.check(subject, names);
     for (a, b) in rel.from_keys.iter().zip(&rel.to_keys) {
         let from = key_type(r, rel, &rel.from, a, subject, faults);
@@ -166,16 +164,31 @@ fn key_type(
     faults: &mut Faults,
 ) -> Option<Type> {
     if let Some(e) = &key.calculation {
-        let typed = |e: &Expr| expression_type(e, r).map(drop);
-        if !faults.expression(subject, e, Place::Alone, &typed) {
-            return None;
-        }
-        return faults.value(subject, calculated_key(r, rel, end, key, e));
+        return calculated_type(r, rel, end, key, e, (subject, faults), end == rel.to);
     }
     if end == rel.from {
         return lookup_field(r, end, &key.name, subject, faults).map(|f| f.data_type.clone());
     }
     own_field(r, end, &key.name, subject, faults).map(|f| f.data_type.clone())
+}
+
+fn calculated_type(
+    r: &Recipe,
+    rel: &Relationship,
+    source: &str,
+    key: &Key,
+    expr: &Expr,
+    (subject, faults): (&str, &mut Faults),
+    own_fields: bool,
+) -> Option<Type> {
+    let typed = |e: &Expr| expression_type(e, r).map(drop);
+    if !faults.expression(subject, expr, Place::Alone, &typed) {
+        return None;
+    }
+    faults.value(
+        subject,
+        calculated_key(r, rel, source, key, expr, own_fields),
+    )
 }
 
 /// A field that a lookup reads from where it starts, which may follow other lookups.
@@ -209,7 +222,7 @@ fn own_field<'a>(
 /// field, when it is a feature called the same, and would then be compared in its place.
 fn check_key_names<'a>(
     rel: &Relationship,
-    keys: &'a [Key],
+    keys: impl Iterator<Item = &'a Key>,
     fields: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
     let calculation = |key: &Key| {
@@ -241,6 +254,7 @@ fn calculated_key(
     source: &str,
     key: &Key,
     e: &Expr,
+    own_fields: bool,
 ) -> Result<Type> {
     let refused = |code, why: &str| {
         Err(error(
@@ -264,7 +278,7 @@ fn calculated_key(
             Some(id) => &relationship(r, id)?.from,
             None => read,
         };
-        if starts != source || (source == rel.to && !path.is_empty()) {
+        if starts != source || (own_fields && !path.is_empty()) {
             return refused(
                 "INVALID_PATH",
                 &format!("a key of {source} reads only that record's values"),
@@ -297,14 +311,26 @@ fn check_range(
     subject: &str,
     faults: &mut Faults,
 ) {
-    let value = lookup_field(r, &rel.from, &range.value, subject, faults);
+    let value = match &range.value.calculation {
+        Some(expr) => calculated_type(
+            r,
+            rel,
+            &rel.from,
+            &range.value,
+            expr,
+            (subject, faults),
+            true,
+        ),
+        None => lookup_field(r, &rel.from, &range.value.name, subject, faults)
+            .map(|field| field.data_type.clone()),
+    };
     let lower = own_field(r, &rel.to, &range.lower, subject, faults);
     let upper = own_field(r, &rel.to, &range.upper, subject, faults);
     let (Some(value), Some(lower), Some(upper)) = (value, lower, upper) else {
         return;
     };
     if !matches!(
-        (&value.data_type, &lower.data_type, &upper.data_type),
+        (&value, &lower.data_type, &upper.data_type),
         (Type::Int64, Type::Int64, Type::Int64)
             | (Type::Decimal, Type::Decimal, Type::Decimal)
             | (Type::Date, Type::Date, Type::Date)
@@ -324,13 +350,26 @@ fn check_validity(
     subject: &str,
     faults: &mut Faults,
 ) {
-    let date = own_field(r, &rel.from, &v.date, subject, faults);
+    let field = v
+        .date
+        .calculation
+        .is_none()
+        .then(|| own_field(r, &rel.from, &v.date.name, subject, faults))
+        .flatten();
+    let date = match &v.date.calculation {
+        Some(expr) => calculated_type(r, rel, &rel.from, &v.date, expr, (subject, faults), true),
+        None => field.map(|field| field.data_type.clone()),
+    };
     let from = own_field(r, &rel.to, &v.valid_from, subject, faults);
     let to = own_field(r, &rel.to, &v.valid_to, subject, faults);
     let mut domain: Option<&Type> = None;
     let mut bad_type = false;
-    for field in [date, from, to].into_iter().flatten() {
-        match &field.data_type {
+    let bounds = [from, to]
+        .into_iter()
+        .flatten()
+        .map(|field| &field.data_type);
+    for kind in date.iter().chain(bounds) {
+        match kind {
             t @ (Type::Date | Type::Timestamp) => {
                 if domain.is_some_and(|prev| prev != t) {
                     bad_type = true;
@@ -344,7 +383,7 @@ fn check_validity(
         let why = "validity fields require all Date or all Timestamp";
         faults.fail(subject, error("TYPE_MISMATCH", why));
     }
-    let mut required = [date, from].into_iter().flatten();
+    let mut required = [field, from].into_iter().flatten();
     if required.any(|field| field.nullable) {
         let why = "invoice date and valid_from are required";
         faults.fail(subject, error("INVALID_RELATIONSHIP", why));

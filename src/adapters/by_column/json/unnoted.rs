@@ -84,6 +84,13 @@ impl JsonReader<'_> {
                 Some((source, next))
             });
             let next: Cursors = next.collect();
+            for &(source, node) in cursors {
+                if self.wanted[source].unread_key(node, &key)
+                    && let Ok(name) = std::str::from_utf8(&key)
+                {
+                    self.unread_columns[source].insert(name);
+                }
+            }
             if !seen.insert(key.into()) {
                 return Err(Halt::Invalid);
             }

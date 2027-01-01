@@ -1,6 +1,9 @@
 //! Open Parquet and Arrow files, check how their columns go with the fields of a source, and
 //! give single values of them.
-use super::{budgets::limit, check_cancel, err, formats::Formats, readings::Stored};
+use super::{
+    budgets::limit, check_cancel, err, formats::Formats, parquet_int96::Int96Column,
+    readings::Stored,
+};
 use crate::model::*;
 use arrow_array::{Array, PrimitiveArray, RecordBatch, cast::AsArray};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
@@ -9,7 +12,12 @@ use arrow_schema::{ArrowError, DataType, Schema, SchemaRef};
 use bytes::Bytes;
 use parquet::arrow::{ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder};
 use parquet::file::metadata::ParquetMetaData;
-use std::{collections::BTreeSet, io::Cursor, sync::atomic::AtomicBool};
+use parquet::schema::types::SchemaDescriptor;
+use std::{
+    collections::BTreeSet,
+    io::Cursor,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 type Batches<'a> = Box<dyn Iterator<Item = Result<RecordBatch>> + 'a>;
 
@@ -82,26 +90,34 @@ pub(super) fn open<'a>(
     let empty = || Box::new(std::iter::empty()) as Batches<'a>;
     match binding.adapter {
         Adapter::Parquet => {
-            let builder = ParquetRecordBatchReaderBuilder::try_new(Bytes::copy_from_slice(bytes))
+            let file = Bytes::copy_from_slice(bytes);
+            let builder = ParquetRecordBatchReaderBuilder::try_new(file.clone())
                 .map_err(|_| invalid(binding.adapter))?;
             let schema = builder.schema().clone();
             let projection = selected(&schema)?;
             if schema_only {
                 return Ok((schema, empty()));
             }
-            let mask = projection.map_or_else(ProjectionMask::all, |indices| {
-                ProjectionMask::roots(builder.parquet_schema(), indices)
+            let parquet = builder.parquet_schema();
+            let mask = projection.map_or_else(ProjectionMask::all, |columns| {
+                let roots = columns.iter().filter_map(|c| root_of(parquet, &schema, *c));
+                ProjectionMask::roots(parquet, roots)
             });
             check_row_groups(builder.metadata(), &mask, limits, cancel)?;
+            let (file, metadata) = (Arc::new(file), builder.metadata());
+            let leaves = (0..parquet.num_columns()).filter(|leaf| mask.leaf_included(*leaf));
+            let old = leaves.filter_map(|leaf| {
+                let groups = 0..metadata.num_row_groups();
+                Int96Column::new(&file, metadata, &schema, leaf, groups)
+            });
+            let old = old.collect();
             let reader = builder
                 .with_projection(mask)
                 .with_batch_size(limits.batch_rows.clamp(1, CHUNK_ROWS))
                 .build()
                 .map_err(|_| invalid(binding.adapter))?;
-            Ok((
-                schema,
-                Box::new(reader.map(move |batch| batch.map_err(|_| invalid(Adapter::Parquet)))),
-            ))
+            let batches = reader.map(|batch| batch.map_err(|_| invalid(Adapter::Parquet)));
+            Ok((schema, Box::new(with_old_timestamps(batches, old))))
         }
         Adapter::Arrow => {
             let schema = std::sync::Arc::new(super::columnar_ipc::schema(bytes)?);
@@ -129,6 +145,51 @@ pub(super) fn open<'a>(
         }
         _ => unreachable!("columnar reader called for another adapter"),
     }
+}
+
+/// The column of the Parquet file that a column of its Arrow schema is. That schema leaves out
+/// groups without columns, so only those that have some are looked at.
+pub(super) fn root_of(parquet: &SchemaDescriptor, schema: &Schema, column: usize) -> Option<usize> {
+    let name = schema.field(column).name();
+    let mut leaves = 0..parquet.num_columns();
+    let leaf = leaves.find(|leaf| parquet.get_column_root(*leaf).name() == name)?;
+    Some(parquet.get_column_root_idx(leaf))
+}
+
+/// The `batches` of a file up to the first record that has a timestamp in one of the columns
+/// `old` that does not fit, and then the error for it.
+fn with_old_timestamps(
+    mut batches: impl Iterator<Item = Result<RecordBatch>>,
+    mut old: Vec<Int96Column>,
+) -> impl Iterator<Item = Result<RecordBatch>> {
+    let mut then = None;
+    std::iter::from_fn(move || {
+        if let Some(error) = then.take() {
+            return Some(Err(error));
+        }
+        let batch = match batches.next()? {
+            Ok(batch) => batch,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut first: Option<(usize, Error)> = None;
+        for column in &mut old {
+            match column.look(batch.num_rows()) {
+                Ok(Some(found)) if first.as_ref().is_none_or(|first| found.0 < first.0) => {
+                    first = Some(found);
+                }
+                Ok(_) => {}
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        match first {
+            None => Some(Ok(batch)),
+            Some((0, error)) => Some(Err(error)),
+            Some((before, error)) => {
+                then = Some(error);
+                Some(Ok(batch.slice(0, before)))
+            }
+        }
+    })
 }
 
 /// Check how much the columns of `mask` expand to, which the engine takes a row group at a

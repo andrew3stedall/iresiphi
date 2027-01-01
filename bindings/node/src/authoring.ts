@@ -74,14 +74,19 @@ function knownFields(names: string[], type: RecordType<any>, owner: string): voi
   for (const name of names)
     if (!Object.hasOwn(type.fields, name)) throw new TypeError(`${owner} has no field "${name}"${suggest(name, Object.keys(type.fields))}`);
 }
-/** Makes reading a name that does not exist an error, for callers no compiler checks. */
+/**
+ * Makes reading a name that does not exist an error, for callers no compiler checks. What every
+ * object inherits, such as `constructor`, does not count as existing: a column can have that name.
+ */
 function guarded<T extends object>(target: T, missing: (name: string) => string): T {
   return new Proxy(target, {get(of, name) {
     // Promises and JSON.stringify look for these on any object.
-    if (typeof name === 'string' && !(name in of) && name !== 'then' && name !== 'toJSON') throw new TypeError(missing(name));
+    if (typeof name === 'string' && !Object.hasOwn(of, name) && name !== 'then' && name !== 'toJSON') throw new TypeError(missing(name));
     return Reflect.get(of, name);
   }});
 }
+/** How rows and outputs print, also inside other text, without a toString that would take the name of a field. */
+const printed = (text: string): PropertyDescriptorMap => ({[inspect]: {value: () => text}, [Symbol.toPrimitive]: {value: () => text}});
 const list = <T>(value: T | readonly T[]): T[] => Array.isArray(value) ? [...value] : [value as T];
 /** `declared` without the keys that are undefined, false or an empty list. */
 const stated = (declared: Json): Json => Object.fromEntries(Object.entries(declared).filter(([, value]) =>
@@ -172,7 +177,10 @@ class Expr<K extends Kind> {
     const negative: Json = {op: 'less', left: this.declared, right: zero.declared};
     return change(this, this.kind, {op: 'case', condition: negative, then: this.negate().declared, otherwise: this.declared}, 'abs()') as Expr<K>;
   }
-  /** Round to `scale` decimal places. By default an exact half goes to the even digit, so 0.125 becomes 0.12. */
+  /**
+   * Round to `scale` decimal places. By default an exact half goes to the even digit, so 0.125 becomes 0.12.
+   * With `'half_away_from_zero'`, which is how many invoices round, it becomes 0.13.
+   */
   round(this: Expr<K & 'decimal'>, scale: number, rounding: Rounding = 'half_even'): Expr<'decimal'> {
     if ((this.kind as Kind) !== 'decimal') throw new TypeError(`${this} is ${this.kind}; only a decimal is rounded`);
     rounds(scale, rounding);
@@ -356,10 +364,11 @@ class Expr<K extends Kind> {
   }
   toBoolean(): Expr<'boolean'> { return cast(this, 'boolean', 'toBoolean()'); }
 
-  /** Add this value up over detail rows, or over the rows of a group. */
-  sum(this: Expr<K & Numeric>, options: Where = {}): Expr<K> {
+  /** Add this value up. Set perLine when a lookup-based charge applies once per output row. */
+  sum(this: Expr<K & Numeric>, {where, perLine = false}: Where & {perLine?: boolean} = {}): Expr<K> {
     if (!isNumeric(this.kind)) throw new TypeError(`${this} is ${this.kind as Kind}, not a number to sum`);
-    return total('sum', this as AnyExpr, this.scope, options) as Expr<K>;
+    if (typeof perLine !== 'boolean') throw new TypeError('perLine must be a boolean');
+    return total('sum', this as AnyExpr, this.scope, {where, perLine}) as Expr<K>;
   }
   /** The smallest value over detail rows, or over the rows of a group. */
   min(options: Where = {}): Expr<K> { return total('min', this, this.scope, options) as Expr<K>; }
@@ -412,7 +421,7 @@ class Expr<K extends Kind> {
 }
 export type {Expr};
 
-const roundings: readonly Rounding[] = ['half_even', 'toward_zero', 'ceiling', 'away_from_zero'];
+const roundings: readonly Rounding[] = ['half_even', 'toward_zero', 'ceiling', 'away_from_zero', 'half_away_from_zero'];
 /** Refuses a number of decimal places or a rounding the format does not have. */
 function rounds(scale: unknown, rounding: Rounding): void {
   if (!Number.isInteger(scale) || (scale as number) < 0 || (scale as number) > 38)
@@ -563,7 +572,7 @@ function orderStatistic(of: AnyExpr, fn: 'median' | 'percentile', fraction: stri
 }
 
 type TotalFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null' | 'count_distinct' | 'median' | 'percentile';
-function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | undefined, {where}: Where, context = false, orderStatistic?: OrderStatistic): AnyExpr {
+function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | undefined, {where, perLine = false}: Where & {perLine?: boolean}, context = false, orderStatistic?: OrderStatistic): AnyExpr {
   if (!scope?.parent)
     throw new TypeError(`${value} has one value per row, so there is nothing to total; total details() rows, or a column of another output`);
   const counts = fn === 'count_records' || fn === 'count_non_null';
@@ -574,10 +583,19 @@ function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | und
   const uses = [...(value?.uses ?? []), ...(where?.uses ?? [])], reads = value?.declared;
   let declared: Json;
   if (!scope.through) {
-    if (value && !fn.startsWith('count') && !context && owner(value.declared, scope.of as Finished) === 'lookup')
+    const grain = value && !fn.startsWith('count') && !context ? owner(value.declared, scope.of as Finished) : undefined;
+    if (grain === 'window')
+      throw new TypeError(`${value} comes from a window, so rows repeat its values; total a column of the output the window is over`);
+    if (grain === 'context' && perLine)
+      throw new TypeError(`${value} already reduced a context value; sum the original charges by line`);
+    if ((grain === 'lookup' || grain === 'context') && !perLine) {
+      if (fn === 'sum') throw new TypeError(`${value} comes from a lookup, so rows may repeat part of its value. Use .sum({perLine: true}) if the charge applies once per line, or sum at its original grain`);
       throw new TypeError(`${value} comes from a lookup, so rows repeat it; read the one value they share with .single(), or total it in an output of the rows it comes from`);
+    }
     declared = {op: 'total', function: fn, value: reads, where: where?.declared, context};
+    if (perLine) declared.per_line = true;
   } else {
+    if (perLine) throw new TypeError('perLine applies to a sum of output rows');
     for (const part of [value, where]) if (part?.uses.length)
       throw new TypeError(`a total over detail rows reads their own fields, and ${part} reads a lookup or another total; make an output with oneRowPer the ${scope.through.target.id} source, then total its column`);
     declared = stated({op: 'aggregate', relationship: scope.through.id, function: fn, filter: where?.declared,
@@ -596,19 +614,21 @@ const ownedByOne = ['multiply', 'add_days', 'add_months', 'days_between', 'add_s
  * engine applies the same rule: a looked-up rate is repeated, but a quantity times that
  * rate, or divided by it, belongs to the row. So do the days between a row's date and a looked-up one. `lines` is the output whose columns `declared` reads, if any.
  */
-function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | undefined {
-  if (declared.op === 'window_column') return 'lookup';
+function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | 'window' | 'context' | undefined {
+  if (declared.op === 'window_column') return 'window';
   if (declared.op === 'field') {
     if (declared.source !== lines?.id) return declared.path.length ? 'lookup' : 'row';
     const column = lines!.columns.get(declared.field);
     if (!column) throw new TypeError("a row's status is read by where and filter, not totalled; count rows with count(lines, {where: status(lines).equals('matched')})");
     return owner(column.declared, lines!.summarises);
   }
-  if (declared.op === 'total' && declared.context) return 'lookup';
+  if (declared.op === 'total' && declared.context) return 'context';
   if (['aggregate', 'total', 'allocate'].includes(declared.op)) return 'row';
   if (declared.op === 'divide') return owner(declared.left, lines) ?? owner(declared.right, lines);
   const parts = Object.entries(declared).filter(([key]) => key !== 'condition').flatMap(([, part]) => list(part));
   const owners = new Set(parts.filter(part => part?.op).map(part => owner(part, lines)));
+  if (owners.has('window') && !(ownedByOne.includes(declared.op) && owners.has('row'))) return 'window';
+  if (owners.has('context') && !(ownedByOne.includes(declared.op) && owners.has('row'))) return 'context';
   if (owners.has('lookup') && !(ownedByOne.includes(declared.op) && owners.has('row'))) return 'lookup';
   return owners.has('row') ? 'row' : undefined;
 }
@@ -677,7 +697,7 @@ function oneKind(what: string, values: AnyExpr[]): void {
  * A grouped row is "unresolved" when any of its rows did not resolve, and otherwise
  * "incomplete" when a total left out a null.
  * `status().equals('matched').not()` finds every row with a problem, whichever word it has.
- * A word that a row cannot have is not an error, and finds none.
+ * A word that a row cannot have finds none, and gives an `IMPOSSIBLE_STATUS` warning.
  */
 export function status(rows?: AnyOutput): Expr<'text'> {
   if (rows === undefined) return new Expr('text', {op: 'status'}, 'status()');
@@ -824,7 +844,8 @@ export type RowOf<R> = R extends RecordType<infer F> ? Row<F> : never;
 
 function rows(source: Source, path: Relationship[], scope: Scope): any {
   const place: Place = {source, path, scope}, at = path.at(-1)?.id ?? source.id;
-  const made: Json = {};
+  // Without a prototype, so that a field called `__proto__` is kept as any other.
+  const made: Json = Object.create(null);
   for (const [name, {kind}] of Object.entries<Field>(source.record.fields))
     made[name] = new Expr(kind, ref(source.id, name, path.map(step => step.id)), `${at}.${name}`, scope, path);
   made.lookup = (target: AnyRows, how: Match<any> & {oneToOne?: boolean; strict?: boolean}) => {
@@ -840,7 +861,7 @@ function rows(source: Source, path: Relationship[], scope: Scope): any {
   };
   Object.defineProperties(made, {
     [inner]: {value: place},
-    [inspect]: {value: () => `<rows of ${at}: ${Object.keys(source.record.fields).join(', ')}>`},
+    ...printed(`<rows of ${at}: ${Object.keys(source.record.fields).join(', ')}>`),
   });
   return guarded(made, name => `${at} has no field "${name}"${suggest(name, Object.keys(source.record.fields))}`);
 }
@@ -904,7 +925,9 @@ function relate(ours: Place, target: AnyRows, {on = {}, when = [], name, strict,
   for (const condition of conditions) {
     const {name: what, key: slot, build, mine, theirs: searched} = condition[inner];
     const own = keyOf(ours, mine, what);
-    if (typeof own !== 'string') throw new TypeError(`${what}: ${mine} is calculated, and this condition reads a field`);
+    if (typeof own !== 'string' && slot === 'period') throw new TypeError(`${what}: ${mine} is calculated, and this condition reads a field`);
+    if (typeof own !== 'string' && mine.uses.some(use => !ours.path.some(step => sameStep(step, use))))
+      throw new TypeError(`${what}: calculate the value from fields of ${ours.source.id}`);
     uses.push(...mine.uses);
     for (const value of searched)
       if (!(value instanceof Expr) || !sameScope(value.scope, theirs.scope) || value.declared.op !== 'field' || value.declared.path.length)
@@ -924,8 +947,8 @@ function relate(ours: Place, target: AnyRows, {on = {}, when = [], name, strict,
 export interface When {
   readonly [inner]: {
     name: string; key: 'validity' | 'range_keys' | 'period'; mine: AnyExpr; theirs: AnyExpr[];
-    /** The format's declaration, from the names of `mine` and `theirs`. */
-    build: (...fields: string[]) => Json;
+    /** The format's declaration, from the value and the names of the bounds. */
+    build: (value: string | Json, ...fields: string[]) => Json;
   };
 }
 /**
@@ -977,7 +1000,8 @@ export interface Layout<F extends Fields> {
  */
 export function source<F extends Fields>(id: string, record: RecordType<F>, {array, header = {}, fields, nested = [], unique = {}}: Layout<F> = {}): Row<F> {
   if (!record?.identity) throw new TypeError('source() takes a record(), then where its fields are stored');
-  const placed: {[name: string]: string | undefined} = Object.assign({}, header, fields, ...nested.map(([, level]) => level));
+  // Without a prototype, so that a field called `constructor` is not found here unless it was placed.
+  const placed: {[name: string]: string | undefined} = Object.assign(Object.create(null), header, fields, ...nested.map(([, level]) => level));
   knownFields(Object.keys(placed), record, 'the record');
   if (nested.length) {
     if (array !== undefined) throw new TypeError('give array or nested, not both; nested starts with the outermost array');
@@ -1090,11 +1114,11 @@ export function output<C extends Columns, P extends AnyRows | Expr<any> | readon
 function finish(made: Omit<Finished, 'scope'>): any {
   const finished = made as Finished;
   finished.scope = {name: made.id, of: finished, parent: {name: `group of ${made.id}`, of: finished}};
-  const table: Json = {}, names = [...made.columns.keys()];
+  const table: Json = Object.create(null), names = [...made.columns.keys()];
   for (const [name, {kind}] of made.columns) table[name] = new Expr(kind, ref(made.id, name), `${made.id}.${name}`, finished.scope);
   Object.defineProperties(table, {
     [inner]: {value: finished},
-    [inspect]: {value: () => `<output ${made.id}: ${names.join(', ')}>`},
+    ...printed(`<output ${made.id}: ${names.join(', ')}>`),
   });
   return guarded(table, name => `output ${made.id} has no column "${name}"${suggest(name, names)}`);
 }
@@ -1219,7 +1243,8 @@ function rowOutput(id: string, {source: anchor, path, scope}: Place, columns: Ma
   }
   relationshipsOf(uses);
   const complete = [...new Set(uses.filter(step => step.complete && step.origin === anchor).map(step => step.id))].sort();
-  const declared = stated({id, anchor: anchor.id, eligibility, filter: kept, detail: !!scope.through, complete, allocations, graduated});
+  const declared = stated({id, anchor: anchor.id, eligibility, filter: kept,
+    detail: !!scope.through, detail_relationship: scope.through?.id, complete, allocations, graduated});
   return {id, columns, declared: {...declared, columns: plain}, anchor, uses};
 }
 
@@ -1252,8 +1277,8 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   const aggregates: Json[] = [], taken = new Set([...names, ...columns.keys()]);
   const known = new Map<string, string>(); // each total, and the measure that holds it
   const measure = (declared: Json, name: string, hidden = false): string => {
-    const {function: fn, value, where, context, order_statistic} = declared;
-    aggregates.push(stated({name, function: fn, order_statistic, expr: value ? lineValue(value) : names.length ? ref(id, names[0]!) : literal('integer', 1).declared, filter: lineValue(where), context, hidden}));
+    const {function: fn, value, where, context, order_statistic, per_line} = declared;
+    aggregates.push(stated({name, function: fn, order_statistic, expr: value ? lineValue(value) : names.length ? ref(id, names[0]!) : literal('integer', 1).declared, filter: lineValue(where), context, per_line, hidden}));
     known.set(JSON.stringify(declared), name);
     return name;
   };

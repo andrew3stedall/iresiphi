@@ -1,0 +1,671 @@
+{
+  "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"tables\",\"outputs\":[{\"aggregates\":[],\"anchor\":\"rows\",\"columns\":[{\"expr\":{\"field\":\"f0\",\"op\":\"field\",\"path\":[],\"source\":\"rows\"},\"name\":\"f0\"},{\"expr\":{\"field\":\"f1\",\"op\":\"field\",\"path\":[],\"source\":\"rows\"},\"name\":\"f1\"},{\"expr\":{\"field\":\"f2\",\"op\":\"field\",\"path\":[],\"source\":\"rows\"},\"name\":\"f2\"},{\"expr\":{\"field\":\"row\",\"op\":\"field\",\"path\":[],\"source\":\"rows\"},\"name\":\"row\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"out\"}],\"relationships\":[],\"required_capabilities\":[],\"sources\":[{\"grain\":[\"file\",\"page\",\"table\",\"row\"],\"id\":\"rows\",\"identity\":[\"file\",\"page\",\"table\",\"row\"],\"projection\":{\"array\":null,\"fields\":{\"f0\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Order\"},\"f1\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Description\"},\"f2\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"Amount\"},\"file\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"file\"},\"page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"page\"},\"row\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"row\"},\"table\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"table\"}}}}]}",
+  "contents": {
+    "adapter": "pdf",
+    "files": 1,
+    "pages": {
+      "content": {
+        "native_text": 1
+      },
+      "count": 1,
+      "groups": [
+        {
+          "content": "native_text",
+          "file": 1,
+          "first": 1,
+          "height_pt": "792.00",
+          "invisible_text": false,
+          "last": 1,
+          "rotation": 0,
+          "width_pt": "612.00"
+        }
+      ],
+      "invisible_text": 0
+    },
+    "tables": [
+      {
+        "columns": [
+          {
+            "blank": 0,
+            "distinct": 1,
+            "name": "file",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "int64"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 1,
+            "name": "page",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "int64"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 1,
+            "name": "table",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "int64"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 3,
+            "name": "row",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "int64"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 2,
+            "name": "Order",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 3,
+            "name": "Description",
+            "reads_as": [
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 3,
+            "name": "Qty",
+            "reads_as": [
+              {
+                "type": "int64"
+              },
+              {
+                "type": "decimal"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "int64"
+              },
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "blank": 0,
+            "distinct": 3,
+            "name": "Amount",
+            "reads_as": [
+              {
+                "number_format": {
+                  "thousands": ","
+                },
+                "type": "decimal"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        ],
+        "drawn": [
+          {
+            "bbox": [
+              "50.00",
+              "91.38",
+              "406.70",
+              "194.48"
+            ],
+            "columns": 4,
+            "file": 1,
+            "page": 1,
+            "rows": 5,
+            "table": 1
+          }
+        ],
+        "left_out": 1,
+        "notes": [
+          {
+            "code": "TEXT_BELOW_TABLE",
+            "message": "lines of text below the table are not read",
+            "places": [
+              "page:1 table:1 row:5"
+            ],
+            "remediation": "Compare the last row with the page. If the table goes on after a gap, say where its rows are with horizontal_strategy explicit."
+          }
+        ],
+        "rows": 3
+      }
+    ]
+  },
+  "not_wrapped": {
+    "code": "INVALID_PDF",
+    "message": "page 1: table 1 row 3: only one column has text, which can go on from the row above, or be a title",
+    "phase": "source",
+    "remediation": "If the text of a column goes on over several lines, name it in wrapped_columns. If each line is a row, set wrapped_columns to []. Leave out a title or remark by its text with leave_out."
+  },
+  "primary": [
+    {
+      "field_locations": {
+        "f0": [
+          {
+            "bbox": [
+              "50.00",
+              "106.93",
+              "95.34",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "f1": [
+          {
+            "bbox": [
+              "95.34",
+              "106.93",
+              "237.01",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "f2": [
+          {
+            "bbox": [
+              "343.34",
+              "106.93",
+              "406.70",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "file": [
+          {
+            "bbox": [
+              "50.00",
+              "106.93",
+              "406.70",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "50.00",
+              "106.93",
+              "406.70",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "row": [
+          {
+            "bbox": [
+              "50.00",
+              "106.93",
+              "406.70",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "table": [
+          {
+            "bbox": [
+              "50.00",
+              "106.93",
+              "406.70",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "ae28ce0bb603c85a237a9379d4f3408625f5b134971c7435a3e290ed26398ae9",
+      "location": "page:1 table:1 row:2",
+      "source": "rows"
+    },
+    {
+      "field_locations": {
+        "f0": [
+          {
+            "bbox": [
+              "50.00",
+              "106.93",
+              "95.34",
+              "138.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "f1": [
+          {
+            "bbox": [
+              "95.34",
+              "138.93",
+              "237.01",
+              "158.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "f2": [
+          {
+            "bbox": [
+              "343.34",
+              "138.93",
+              "406.70",
+              "158.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "file": [
+          {
+            "bbox": [
+              "50.00",
+              "138.93",
+              "406.70",
+              "158.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "50.00",
+              "138.93",
+              "406.70",
+              "158.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "row": [
+          {
+            "bbox": [
+              "50.00",
+              "138.93",
+              "406.70",
+              "158.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "table": [
+          {
+            "bbox": [
+              "50.00",
+              "138.93",
+              "406.70",
+              "158.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "ae28ce0bb603c85a237a9379d4f3408625f5b134971c7435a3e290ed26398ae9",
+      "location": "page:1 table:1 row:3",
+      "source": "rows"
+    },
+    {
+      "field_locations": {
+        "f0": [
+          {
+            "bbox": [
+              "50.00",
+              "158.93",
+              "95.34",
+              "178.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "f1": [
+          {
+            "bbox": [
+              "95.34",
+              "158.93",
+              "237.01",
+              "178.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "f2": [
+          {
+            "bbox": [
+              "343.34",
+              "158.93",
+              "406.70",
+              "178.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "file": [
+          {
+            "bbox": [
+              "50.00",
+              "158.93",
+              "406.70",
+              "178.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "50.00",
+              "158.93",
+              "406.70",
+              "178.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "row": [
+          {
+            "bbox": [
+              "50.00",
+              "158.93",
+              "406.70",
+              "178.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "table": [
+          {
+            "bbox": [
+              "50.00",
+              "158.93",
+              "406.70",
+              "178.93"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "ae28ce0bb603c85a237a9379d4f3408625f5b134971c7435a3e290ed26398ae9",
+      "location": "page:1 table:1 row:4",
+      "source": "rows"
+    }
+  ],
+  "rows": [
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "f0": {
+        "kind": "string",
+        "value": "A1"
+      },
+      "f1": {
+        "kind": "string",
+        "value": "Hex bolt M8 zinc plated"
+      },
+      "f2": {
+        "kind": "decimal",
+        "value": "1250.50"
+      },
+      "row": {
+        "kind": "int64",
+        "value": "2"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "f0": {
+        "kind": "string",
+        "value": "A1"
+      },
+      "f1": {
+        "kind": "string",
+        "value": "Washer"
+      },
+      "f2": {
+        "kind": "decimal",
+        "value": "3.00"
+      },
+      "row": {
+        "kind": "int64",
+        "value": "3"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "f0": {
+        "kind": "string",
+        "value": "B2"
+      },
+      "f1": {
+        "kind": "string",
+        "value": "Wall anchor"
+      },
+      "f2": {
+        "kind": "decimal",
+        "value": "10.00"
+      },
+      "row": {
+        "kind": "int64",
+        "value": "4"
+      }
+    }
+  ],
+  "settings": {
+    "field_bboxes": true,
+    "horizontal_strategy": "text",
+    "leave_out": {
+      "Description": ""
+    },
+    "mode": "table",
+    "number_format": {
+      "thousands": ","
+    },
+    "ocr": "never",
+    "repeated_columns": [
+      "Order"
+    ],
+    "units": "points",
+    "vertical_strategy": "text",
+    "wrapped_columns": [
+      "Description"
+    ]
+  },
+  "source": {
+    "formats": {
+      "field_bboxes": true,
+      "header_rows": 1,
+      "horizontal_strategy": "text",
+      "leave_out": {
+        "Description": ""
+      },
+      "mode": "table",
+      "number_format": {
+        "f2": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        },
+        "file": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        },
+        "page": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        },
+        "row": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        },
+        "table": {
+          "decimal": ".",
+          "negative": "minus",
+          "symbol": null,
+          "thousands": ","
+        }
+      },
+      "ocr": "never",
+      "repeated_columns": [
+        "Order"
+      ],
+      "units": "points",
+      "vertical_strategy": "text",
+      "wrapped_columns": [
+        "Description"
+      ]
+    },
+    "left_out": 1,
+    "tables": {
+      "lines_below": 1,
+      "passed_over": 0,
+      "read": 1
+    }
+  }
+}

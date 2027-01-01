@@ -66,7 +66,7 @@ context.run(
 #### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](recipe.md) handle (snapshotted before work starts).
-- **`bindings`** *(required)*: The file or source binding for every declared source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts in-memory bytes or parsed values).
+- **`bindings`** *(required)*: The file or source binding for every declared source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), an experimental helper (`pdf`, `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`), or [`build.binding`](../builders/runtime-bindings-policy.md#binding) returns (`json` also accepts in-memory bytes or parsed values).
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: A [`CancellationToken`](cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: Path for a **new** output bundle directory.
@@ -147,7 +147,7 @@ with TemporaryDirectory() as tmp:
 - **Always close `error.report`**: When `run()` raises [`IresiphiError`](../exceptions/iresiphi-error.md), [`RunCancelled`](../exceptions/run-cancelled.md), or [`RunInterrupted`](../exceptions/run-interrupted.md) due to a run failure/cancellation, `error.report` holds an open [`RunResult`](run-result.md) with the run's manifest and diagnostics. Close it (e.g., `with err.report:`) to release Rust memory.
 - **Custom Python signal handlers**: If a custom signal handler raises an exception other than `KeyboardInterrupt` while a run is in progress, the run is cooperatively cancelled, the original exception type is re-raised, and the finished `RunResult` is attached as `exc.iresiphi_report`.
 - **Non-existent `destination` required**: `destination` must not already exist; bundle delivery writes to a sibling staging directory and atomically renames it into place on commit.
-- **Non-portable values in bindings/policy**: Passing floats, bare `Decimal`/`date` objects, or callables inside raw bindings/policy dicts raises `IresiphiError` (`NON_PORTABLE`).
+- **Non-portable values in bindings/policy**: Passing floats, bare `Decimal`/`date` objects, or callables inside raw bindings/policy dicts, or a dict or list that contains itself or is nested more than 127 levels deep, raises `IresiphiError` (`NON_PORTABLE`).
 
 ---
 

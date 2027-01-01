@@ -118,6 +118,7 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
     "order_statistic": dict,  # required for "median" and "percentile": fraction, interpolation, scale, rounding
     "filter": dict,           # optional: line-level predicate for this measure only
     "context": bool,          # optional (default False): constant-check reduction for broadcast min/max
+    "per_line": bool,         # optional (default False): charge incurred on each line for sum
     "hidden": bool,           # optional (default False): read by computed columns and the filter, not a result column
 }
 ```
@@ -129,7 +130,7 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
 - **Referencing line columns**: Inside `expr` and `filter`, you can reference the output's own line-level `columns` (including `"_status"`) using `b.ref("<output_id>", "<column_name>")`.
 - **Measure-local `filter`**: Excludes lines from that specific measure without removing groups or changing the group population.
 - **Broadcast protection (`context=True`)**:
-  - Summing a broadcast column (one read across a to-one relationship) in a grouped output is rejected statically to prevent double-counting.
+  - A grouped sum of broadcast values requires `"per_line": True` when each input row incurs the charge.
   - A field inherited from an outer JSON level, or read from the document `header`, repeats in the same way. Summing it is rejected here and over a detail relationship. Its `"min"`, `"max"` and counts need nothing more.
   - Taking `"min"` or `"max"` of a broadcast value requires `"context": True`, which verifies at runtime that every non-null value within each group is identical (failing with `CONTEXT_NOT_CONSTANT` otherwise).
 - Not allowed on population-anchored outputs. [Anchor another output](../builders/outputs-features-recipes.md#summarise-another-output) at that one to group its rows.

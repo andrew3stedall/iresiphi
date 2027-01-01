@@ -10,7 +10,7 @@ use super::super::{
     csv_settings::CsvDialect,
     formats::Formats,
     leave_out::NotRecords,
-    schemas::missing_column,
+    schemas::{UnreadNames, missing_column, unread_headers},
     values::ValueFailures,
 };
 use super::Checked;
@@ -42,6 +42,7 @@ pub(super) struct CsvReader<'a> {
     names: Vec<&'a str>,
     /// What becomes of the values of each column of the file being read.
     uses: Vec<Use>,
+    unread_columns: UnreadNames,
     /// The rows of that file that the binding says are no records, if it names any.
     leaves_out: Option<Arc<NotRecords<'a>>>,
     /// How many bytes stand before its first line: those of a byte order mark.
@@ -130,6 +131,7 @@ impl<'a> CsvReader<'a> {
             takes: Vec::new(),
             names: Vec::new(),
             uses: Vec::new(),
+            unread_columns: Default::default(),
             leaves_out: None,
             mark: 0,
             files: Vec::new(),
@@ -146,6 +148,7 @@ impl<'a> CsvReader<'a> {
             takes: self.takes.iter().map(Take::again).collect(),
             names: self.names.clone(),
             uses: self.uses.clone(),
+            unread_columns: Default::default(),
             leaves_out: self.leaves_out.clone(),
             files: Vec::new(),
             ..*self
@@ -162,6 +165,7 @@ impl<'a> CsvReader<'a> {
 
     /// Read the names of the columns. Gives where the first record starts.
     pub(super) fn header(&mut self, text: &[u8]) -> Checked<usize> {
+        self.unread_columns = UnreadNames::default();
         let field_bytes = self.policy.limits.field_bytes;
         let mut reader = CsvRecords::new(text, self.dialect, field_bytes, self.cancel);
         self.mark = text.len() - reader.bytes.len();
@@ -188,7 +192,19 @@ impl<'a> CsvReader<'a> {
             Some(_) => Some(Arc::new(rules.locate(column).map_err(boxed)?)),
             None => None,
         };
+        self.unread_columns = unread_headers(
+            Adapter::Csv,
+            self.source,
+            header.iter().map(|name| name.as_ref()),
+            rules.columns(),
+        )
+        .into_iter()
+        .collect();
         Ok(self.mark + reader.pos)
+    }
+
+    pub(super) fn unread_columns(&mut self) -> UnreadNames {
+        std::mem::take(&mut self.unread_columns)
     }
 
     /// Read the records in `range` of a file of `len` bytes, up to one after which nothing
@@ -226,6 +242,7 @@ impl<'a> CsvReader<'a> {
                     }
                 })
             }),
+            panic: None,
         }
     }
 

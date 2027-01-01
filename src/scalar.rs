@@ -37,6 +37,7 @@ pub enum Rounding {
     TowardZero,
     Ceiling,
     AwayFromZero,
+    HalfAwayFromZero,
 }
 
 impl Rounding {
@@ -52,6 +53,7 @@ impl Rounding {
             }
             Self::Ceiling => positive,
             Self::AwayFromZero => true,
+            Self::HalfAwayFromZero => discarded != Ordering::Less,
         }
     }
 }

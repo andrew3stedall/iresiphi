@@ -251,6 +251,41 @@ fn ceiling_and_away_from_zero_quantize_in_both_signs() {
 }
 
 #[test]
+fn half_away_from_zero_moves_only_a_half_or_more() {
+    let nines37 = "9".repeat(37);
+    let ten37 = format!("1{}", "0".repeat(37));
+    for (input, scale, expected) in [
+        ("0.125", 2, "0.13"),
+        ("0.121", 2, "0.12"),
+        ("0.1249", 2, "0.12"),
+        ("0.1251", 2, "0.13"),
+        ("0.135", 2, "0.14"),
+        ("0.5", 0, "1"),
+        ("0.4", 0, "0"),
+        ("2.1", 2, "2.10"),
+        ("0.000", 2, "0.00"),
+        (&format!("{nines37}.4"), 0, &nines37),
+        (&format!("{nines37}.5"), 0, &ten37),
+    ] {
+        let rounded = |input: &str| ok(&quantize(dec(input), scale, Rounding::HalfAwayFromZero));
+        assert_eq!(rounded(input), dv(expected), "{input}");
+        // A credit rounds to the same size as the charge it reverses.
+        let negative = match expected.trim_matches(['0', '.']).is_empty() {
+            true => expected.into(),
+            false => format!("-{expected}"),
+        };
+        assert_eq!(rounded(&format!("-{input}")), dv(&negative), "-{input}");
+    }
+    let mode = Rounding::HalfAwayFromZero;
+    assert_eq!(ok(&quantize(null(), 2, mode)), Value::Null);
+    let widest = "9".repeat(38);
+    assert_eq!(
+        code(&quantize(dec(&widest), 1, mode)),
+        "ARITHMETIC_OVERFLOW"
+    );
+}
+
+#[test]
 fn upward_quantization_checks_38_digit_extremes() {
     // 38-digit extremes: 10^37 - 0.9 = 999...999.1.
     let nines37 = "9".repeat(37);
@@ -904,22 +939,30 @@ fn division_is_exact_then_rounded_once_to_the_declared_scale() {
 #[test]
 fn division_rounds_ties_and_remainders_as_declared() {
     use Rounding::*;
-    // A quotient at scale 0: half even, toward zero, ceiling, away from zero.
+    // A quotient at scale 0: half even, toward zero, ceiling, away from zero, half away
+    // from zero.
     for (l, r, expected) in [
-        ("1", "2", ["0", "0", "1", "1"]),
-        ("3", "2", ["2", "1", "2", "2"]),
-        ("5", "2", ["2", "2", "3", "3"]),
-        ("-1", "2", ["0", "0", "0", "-1"]),
-        ("-3", "2", ["-2", "-1", "-1", "-2"]),
-        ("3", "-2", ["-2", "-1", "-1", "-2"]),
-        ("-5", "-2", ["2", "2", "3", "3"]),
-        ("1", "3", ["0", "0", "1", "1"]),
-        ("-2", "3", ["-1", "0", "0", "-1"]),
-        ("6", "3", ["2", "2", "2", "2"]),
+        ("1", "2", ["0", "0", "1", "1", "1"]),
+        ("3", "2", ["2", "1", "2", "2", "2"]),
+        ("5", "2", ["2", "2", "3", "3", "3"]),
+        ("-1", "2", ["0", "0", "0", "-1", "-1"]),
+        ("-3", "2", ["-2", "-1", "-1", "-2", "-2"]),
+        ("3", "-2", ["-2", "-1", "-1", "-2", "-2"]),
+        ("-5", "-2", ["2", "2", "3", "3", "3"]),
+        ("1", "3", ["0", "0", "1", "1", "0"]),
+        ("-1", "3", ["0", "0", "0", "-1", "0"]),
+        ("-2", "3", ["-1", "0", "0", "-1", "-1"]),
+        ("6", "3", ["2", "2", "2", "2", "2"]),
     ] {
-        for (mode, expected) in [HalfEven, TowardZero, Ceiling, AwayFromZero]
-            .into_iter()
-            .zip(expected)
+        for (mode, expected) in [
+            HalfEven,
+            TowardZero,
+            Ceiling,
+            AwayFromZero,
+            HalfAwayFromZero,
+        ]
+        .into_iter()
+        .zip(expected)
         {
             assert_eq!(quotient(l, r, 0, mode), dv(expected), "{l} / {r} {mode:?}");
         }

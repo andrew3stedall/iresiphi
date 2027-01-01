@@ -22,7 +22,9 @@ use crate::adapters::{
     formats::Formats,
     json::mark_length,
     loading::SourceReader,
-    micros, sqlite,
+    micros,
+    schemas::{UnreadNames, unread_headers},
+    sqlite,
     xlsx_package::inspect_part,
     xlsx_settings::XlsxSettings,
 };
@@ -55,11 +57,11 @@ impl<'a> Large<'a> {
 }
 
 /// The bytes of a file, with zeros after the first `len` of them.
-struct Opened {
-    text: Bytes,
-    len: usize,
-    fingerprint: Fingerprint,
-    object_version: Option<serde_json::Value>,
+pub(super) struct Opened {
+    pub(super) text: Bytes,
+    pub(super) len: usize,
+    pub(super) fingerprint: Fingerprint,
+    pub(super) object_version: Option<serde_json::Value>,
 }
 
 /// Goes through a JSON document, but not through the elements of its arrays.
@@ -90,6 +92,7 @@ struct Records {
     workbook: Option<Workbook>,
     /// How many records a database says each source has.
     counts: Vec<usize>,
+    unread_columns: Vec<UnreadNames>,
     /// What is wrong with the file for each source at a position.
     failures: BTreeMap<usize, Failure>,
 }
@@ -164,6 +167,9 @@ impl<'a, 'r> Reading<'a, 'r> {
                     parse_us: micros(parsing),
                     workbook: records.workbook,
                     counts: records.counts,
+                    tables: None,
+                    labels: None,
+                    unread_columns: records.unread_columns,
                     object_version,
                 }],
                 failures: records.failures,
@@ -208,7 +214,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// Read all of a file. When that fails, gives how much of it counts, and why.
-    fn open(&self, file: usize) -> std::result::Result<Opened, (usize, Box<Error>)> {
+    pub(super) fn open(&self, file: usize) -> std::result::Result<Opened, (usize, Box<Error>)> {
         let source = self.group.files[file];
         // A database is only read from a path, also where it is named like something else.
         if super::cloud_uri(source).is_none() || self.group.adapter == Adapter::Sqlite {
@@ -226,7 +232,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         }
         let SourceReader { policy, cancel, .. } = *self.reader;
         let read = self.reader.cloud.open(source, policy, cancel);
-        self.progress.size(file, read.counts);
+        self.found_size(file, read.counts);
         let input = read.input.map_err(|error| (read.counts, boxed(error)))?;
         let len = input.bytes.len();
         let mut text = Vec::with_capacity(len + PADDING);
@@ -238,6 +244,13 @@ impl<'a, 'r> Reading<'a, 'r> {
             fingerprint: Fingerprint::known(input.fingerprint),
             object_version: input.object_version,
         })
+    }
+
+    /// Note the size of a file in cloud storage, which is only known once it is read.
+    pub(super) fn found_size(&self, file: usize, size: usize) {
+        if super::cloud_uri(self.group.files[file]).is_some() && self.group.counts_bytes(file) {
+            self.progress.size(file, size);
+        }
     }
 
     /// What there is of a file that cannot be read from the start.
@@ -284,6 +297,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             Ok(first) => first,
             Err(error) => return large.done(crew, Ok(self.refused(large.file, error))),
         };
+        let unread_columns = reader.unread_columns();
         let len = large.len;
         let pieces = (first..len).step_by(self.sizes.part);
         let pieces: Vec<_> = pieces
@@ -313,7 +327,10 @@ impl<'a, 'r> Reading<'a, 'r> {
                 move |crew, pieces| {
                     let records = pieces::in_order(pieces).map(|(parts, failure)| {
                         let parts = parts.into_iter().map(|part| vec![part]);
-                        Records::of_one(parts.collect(), failure)
+                        Records {
+                            unread_columns: vec![unread_columns],
+                            ..Records::of_one(parts.collect(), failure)
+                        }
                     });
                     large.done(crew, records.ok_or(GiveUp));
                 },
@@ -379,6 +396,8 @@ impl<'a, 'r> Reading<'a, 'r> {
                 texts: package.shared_texts(limits, cancel)?,
                 styles: package.styles.clone(),
                 system: package.system,
+                referred: AtomicUsize::new(0),
+                most_referred: limits.retained_bytes,
             };
             let source = (source, &self.group.formats[0]);
             let cells = (self.sizes.part >> 8).max(24);
@@ -426,6 +445,18 @@ impl<'a, 'r> Reading<'a, 'r> {
                 expanded,
                 recalculates: package.recalculates,
                 formulas: None,
+                unread_columns: unread_headers(
+                    Adapter::Xlsx,
+                    source.0,
+                    top.as_ref()
+                        .ok_or(GiveUp)?
+                        .headers
+                        .iter()
+                        .map(String::as_str),
+                    settings.leave_out.columns(),
+                )
+                .into_iter()
+                .collect(),
             };
             let leaves_out_blank = reader.leaves_out_blank();
             Ok(OfWorkbook::Top(
@@ -491,7 +522,13 @@ impl<'a, 'r> Reading<'a, 'r> {
                         for (nth, parts) in parts.iter().enumerate() {
                             self.progress.read((large.file, nth), parts);
                         }
-                        large.done(crew, Ok(parts.into()));
+                        large.done(
+                            crew,
+                            Ok(Records {
+                                unread_columns: vec![file.unread_columns()],
+                                ..parts.into()
+                            }),
+                        );
                     }
                     Err(GiveUp) => self.by_record(crew, &large, reader),
                 }
@@ -507,10 +544,25 @@ impl<'a, 'r> Reading<'a, 'r> {
         }
         let limits = reader.limits;
         let file = large.file;
+        let ((source, binding), text) = (self.group.sources[0], &large.text[..large.len]);
+        let opened = arrays::guarded(|| {
+            columnar::open(binding, text, Some(source), false, limits, reader.cancel)
+                .map_err(|_| GiveUp)
+        });
+        let Ok((schema, batches)) = opened else {
+            return self.by_record(crew, &large, reader);
+        };
+        let unread_columns = vec![reader.unread_columns(&schema)];
         let done = Arc::clone(&large);
         let gather = Gather::new(1, move |crew, parts: Vec<Read<Vec<Part>>>| {
             match parts.into_iter().collect::<Read<Vec<_>>>() {
-                Ok(parts) => done.done(crew, Ok(parts.into())),
+                Ok(parts) => done.done(
+                    crew,
+                    Ok(Records {
+                        unread_columns,
+                        ..parts.into()
+                    }),
+                ),
                 Err(GiveUp) => self.by_record(crew, &done, reader),
             }
         });
@@ -522,10 +574,8 @@ impl<'a, 'r> Reading<'a, 'r> {
         // How many batches are decoded and still held.
         let waiting = Arc::new(AtomicUsize::new(0));
         let decode = || {
-            let ((source, binding), text) = (self.group.sources[0], &large.text[..large.len]);
-            let batches = columnar::open(binding, text, Some(source), false, limits, reader.cancel);
             let mut rows = 0usize;
-            for batch in batches.map_err(|_| GiveUp)?.1 {
+            for batch in batches {
                 check_cancel(reader.cancel).map_err(|_| GiveUp)?;
                 let batch = batch.map_err(|_| GiveUp)?;
                 rows = rows.saturating_add(batch.num_rows());
@@ -564,12 +614,15 @@ impl<'a, 'r> Reading<'a, 'r> {
         let (_, binding) = self.group.sources[0];
         let opened = (binding, &large.text[..large.len]);
         let read = reader.by_record(opened, file, self.group.most[0], &self.progress);
-        let records = read.map(|(parts, failure)| {
+        let records = read.map(|(parts, failure, unread_columns)| {
             if failure.is_some() {
                 self.progress.wrong((file, usize::MAX));
             }
             let parts = parts.into_iter().map(|part| vec![part]);
-            Records::of_one(parts.collect(), failure)
+            Records {
+                unread_columns: vec![unread_columns],
+                ..Records::of_one(parts.collect(), failure)
+            }
         });
         large.done(crew, records);
     }
@@ -578,10 +631,32 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// those on all threads. A table that is not read this way is then read through SQLite.
     fn tables(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>) {
         let image = large.text.slice(..large.len);
-        let conn = match sqlite::open(&image) {
+        let conn = match sqlite::open(&image, &self.reader.policy.limits) {
             Ok(conn) => conn,
             Err(error) => return large.done(crew, Ok(self.refused(large.file, boxed(error)))),
         };
+        let unread_columns = self
+            .group
+            .sources
+            .iter()
+            .map(|(source, binding)| {
+                let table = binding
+                    .settings
+                    .get("table")
+                    .and_then(serde_json::Value::as_str);
+                let names = table
+                    .and_then(|table| sqlite::column_names(&conn, table).ok())
+                    .unwrap_or_default();
+                unread_headers(
+                    Adapter::Sqlite,
+                    source,
+                    names.iter().map(String::as_str),
+                    std::iter::empty(),
+                )
+                .into_iter()
+                .collect()
+            })
+            .collect();
         let mut tasks: Vec<OfTable<'a>> = Vec::new();
         let mut is_read = vec![false; self.group.sources.len()];
         for at in 0..self.group.sources.len() {
@@ -625,7 +700,13 @@ impl<'a, 'r> Reading<'a, 'r> {
                     Err(GiveUp) => self.table_by_record(&read, at),
                 };
                 crew.each(tables, finish, move |crew, tables| {
-                    large.done(crew, Ok(self.of_tables(tables)));
+                    large.done(
+                        crew,
+                        Ok(Records {
+                            unread_columns,
+                            ..self.of_tables(tables)
+                        }),
+                    );
                 });
             },
         );
@@ -663,7 +744,8 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// How many records SQLite counts in the table that source `at` reads.
     fn count(&self, large: &Large<'_>, at: usize) -> Read<usize> {
         let (source, binding) = self.group.sources[at];
-        let conn = sqlite::open(&large.text.slice(..large.len)).map_err(|_| GiveUp)?;
+        let conn = sqlite::open(&large.text.slice(..large.len), &self.reader.policy.limits)
+            .map_err(|_| GiveUp)?;
         sqlite::count(&conn, source, binding, self.reader.cancel).map_err(|_| GiveUp)
     }
 
@@ -765,7 +847,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     }
                 }
                 let failure = reader.verdict(&large.text[..large.len], reached);
-                self.document_done(crew, &large, parts, failure);
+                self.document_done(crew, &large, parts, failure, reader.unread_columns());
             },
         );
     }
@@ -775,7 +857,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let failure = reader.document(&large.text, large.len, large.file);
         let parts = vec![reader.parts()];
         self.progress.read((large.file, 0), &parts[0]);
-        self.document_done(crew, large, parts, failure);
+        self.document_done(crew, large, parts, failure, reader.unread_columns());
     }
 
     /// Go on with what was read of a document, and what is wrong with it.
@@ -785,11 +867,18 @@ impl<'a, 'r> Reading<'a, 'r> {
         large: &Large<'a>,
         parts: Vec<Vec<Part>>,
         failure: Option<Failure>,
+        unread_columns: Vec<UnreadNames>,
     ) {
         if failure.is_some() {
             self.progress.wrong((large.file, usize::MAX));
         }
-        large.done(crew, Ok(Records::of_one(parts, failure)));
+        large.done(
+            crew,
+            Ok(Records {
+                unread_columns,
+                ..Records::of_one(parts, failure)
+            }),
+        );
     }
 
     /// Go on with a document until the next array that is worth splitting, or its end.
@@ -810,7 +899,13 @@ impl<'a, 'r> Reading<'a, 'r> {
                 }
                 let reached = std::mem::take(&mut walker.reached);
                 let failure = walker.reader.verdict(&large.text[..large.len], reached);
-                return self.document_done(crew, &large, parts, failure);
+                return self.document_done(
+                    crew,
+                    &large,
+                    parts,
+                    failure,
+                    walker.reader.unread_columns(),
+                );
             }
             Ok(Onward::Whole) => {
                 self.progress.again(large.file, 0..usize::MAX);
@@ -948,12 +1043,20 @@ fn whole_sheet(
         if workbook.recalculates {
             return Err(GiveUp);
         }
+        // It also counts the copies of a formula that many cells share.
+        if extent.formula_copies() > limits.retained_bytes {
+            return Err(GiveUp);
+        }
         let sheet = workbook.sheet.clone();
         let read = Formulas::new(file.len(), move || formulas(file, &sheet));
         workbook.formulas = Some(Arc::new(read));
     }
     let checked = inspect_part("sheet.xml", &sheet, limits, cancel).map_err(|_| GiveUp)?;
-    let is_sheet = checked.is_some_and(|sheet| sheet.is_worksheet && sheet.cells == 0);
+    // Reading by record finds out whether a field reads a merged cell. Merged titles and
+    // headings, down to the row of the headings, do not matter.
+    let headings = top.row as usize + 1;
+    let is_sheet = checked
+        .is_some_and(|sheet| sheet.is_worksheet && sheet.cells == 0 && sheet.merged_to <= headings);
     match is_sheet && extent.fits(limits.worksheet_cells) {
         true => Ok(Records {
             parts,

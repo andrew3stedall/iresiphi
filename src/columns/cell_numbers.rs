@@ -361,6 +361,15 @@ mod tests {
         assert_eq!(json!(observed(&decimals)), expected);
         assert_eq!(decimals.original(0, 1, None)["cell_type"], "number");
 
+        let into = FromNumber::Decimal {
+            places: 2,
+            rounding: Rounding::HalfAwayFromZero,
+        };
+        let texts = ["0.125", "-0.125", "0.121", "-0.121"];
+        let decimals = column(&Type::Decimal, &texts, into, Form::Number);
+        let expected = json!(["0.13", "-0.13", "0.12", "-0.12"]);
+        assert_eq!(json!(values(&decimals)), expected);
+
         let texts = ["12", "5.0", "1E+3", "-7"];
         let numbers = column(&Type::Int64, &texts, FromNumber::Whole, Form::Number);
         assert_eq!(json!(values(&numbers)), json!(["12", "5", "1000", "-7"]));

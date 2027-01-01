@@ -205,7 +205,8 @@ iresiphi.build.quantize(
   - `"half_even"` *(default)*: banker's rounding (ties to even digit).
   - `"toward_zero"`: truncate fractional digits past `scale`.
   - `"ceiling"`: round toward $+\infty$.
-  - `"away_from_zero"`: round ties and non-zero remainders away from zero.
+  - `"away_from_zero"`: round ties and non-zero remainders away from zero, so `0.121` becomes `0.13` at scale `2`. This is not ordinary commercial rounding.
+  - `"half_away_from_zero"`: round to the nearest, with ties away from zero, so `0.121` becomes `0.12`, `0.125` becomes `0.13` and `-0.125` becomes `-0.13`. This is ordinary commercial rounding, and what Excel's `ROUND` does.
 
 ### Returns
 

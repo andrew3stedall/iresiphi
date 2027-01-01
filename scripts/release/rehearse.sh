@@ -3,7 +3,7 @@
 #
 # Usage: scripts/release/rehearse.sh ci-artifacts/local/<commit>
 #
-# 1. Takes the upload set from the commit's evidence: the cp312 and cp313
+# 1. Takes the upload set from the commit's evidence: the cp312 to cp315
 #    manylinux_2_28 x86_64 wheels, and nothing else. The quickstart that is run comes
 #    from that commit too.
 # 2. Checks it: SHA-256 against SHA256SUMS, which must list exactly the upload set;
@@ -30,10 +30,12 @@ mkdir -p "$out/index/simple/iresiphi" "$out/upload"
 
 # 1. The upload set: wheels only. The sdist stays a build input.
 shopt -s nullglob
-wheels=("$evidence"/dist/iresiphi-*-cp31[23]-cp31[23]-manylinux_2_28_x86_64.whl)
-((${#wheels[@]} == 2)) || { echo "expected 2 wheels in $evidence/dist, found ${#wheels[@]}" >&2; exit 1; }
+wheels=("$evidence"/dist/iresiphi-*-cp31[2-5]-cp31[2-5]-manylinux_2_28_x86_64.whl)
+((${#wheels[@]} == 4)) || { echo "expected 4 wheels in $evidence/dist, found ${#wheels[@]}" >&2; exit 1; }
 version="$(basename "${wheels[0]}" | cut -d- -f2)"
-[[ "$(basename "${wheels[1]}" | cut -d- -f2)" == "$version" ]] || { echo "the wheels have different versions" >&2; exit 1; }
+for wheel in "${wheels[@]}"; do
+  [[ "$(basename "$wheel" | cut -d- -f2)" == "$version" ]] || { echo "the wheels have different versions" >&2; exit 1; }
+done
 cp "${wheels[@]}" "$out/upload/"
 mkdir -p "$out/source"
 git -C "$repo" archive "$commit" examples | tar -x -C "$out/source"
@@ -74,7 +76,7 @@ for wheel in sorted((out / "upload").glob("*.whl")):
     with zipfile.ZipFile(wheel) as archive:
         names = [n for n in archive.namelist() if not n.endswith("/")]
         print(f"{wheel.name}: {len(names)} files")
-        native = [n for n in names if re.fullmatch(r"iresiphi/_native\.cpython-31[23]-x86_64-linux-gnu\.so", n)]
+        native = [n for n in names if re.fullmatch(r"iresiphi/_native\.cpython-31[2-5]-x86_64-linux-gnu\.so", n)]
         if len(native) != 1:
             problem(f"MISSING OR EXTRA NATIVE MODULE {native}")
         for name in sorted(required_info - set(names)):
@@ -110,7 +112,7 @@ for wheel in "$out"/upload/*.whl; do
 done
 printf '<a href="iresiphi/">iresiphi</a>\n' > "$out/index/simple/index.html"
 
-for abi in cp312-cp312 cp313-cp313; do
+for abi in cp312-cp312 cp313-cp313 cp314-cp314 cp315-cp315; do
   docker run --rm --network none -v "$out/index:/index:ro" -v "$out/source/examples:/examples:ro" "$image" bash -c "
     set -euo pipefail
     /opt/python/$abi/bin/python -m venv /tmp/v
@@ -137,8 +139,8 @@ unsupported() {
   echo "$label: no matching distribution, as intended" | tee -a "$out/unsupported.txt"
 }
 unsupported cpython-3.11 "$image" /opt/python/cp311-cp311/bin/python
-unsupported cpython-3.14 "$image" /opt/python/cp314-cp314/bin/python
 unsupported free-threaded-3.14 "$image" /opt/python/cp314-cp314t/bin/python
+unsupported free-threaded-3.15 "$image" /opt/python/cp315-cp315t/bin/python
 unsupported pypy-3.12 "$image" /opt/python/pp312-pypy312_pp80/bin/python
 unsupported musl-3.12 "$musl" python3
 

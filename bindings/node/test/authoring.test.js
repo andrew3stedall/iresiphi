@@ -299,6 +299,16 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       error => error.code === 'DIVISION_BY_ZERO' && error.message.includes('over: a divisor is zero (lines record 2)'));
   });
 
+  test('an exact half away from zero', async () => {
+    const item = rsp.source('items', rsp.record({id: rsp.text(), amount: rsp.decimal()}, {identity: 'id'}));
+    const rounding = 'half_away_from_zero';
+    const {out} = await collect(oneOutput(item, {
+      rounded: item.amount.round(2, rounding), tenth: item.amount.divide(10, {scale: 2, rounding}),
+    }), {items: 'id,amount\n1,0.125\n2,-0.125\n3,0.121\n4,0.25\n5,-0.25\n'});
+    assert.deepEqual(column(out, 'rounded'), ['0.13', '-0.13', '0.12', '0.25', '-0.25']);
+    assert.deepEqual(column(out, 'tenth'), ['0.01', '-0.01', '0.01', '0.03', '-0.03']);
+  });
+
   test('lookup in effect on a date', async () => {
     const price = priced(), cost = lines.quantity.times(price.price);
     const {out} = await collect(oneOutput(lines, {
@@ -319,6 +329,15 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     assert.deepEqual(column(out, 'price'), ['10.00', '10.00', '12.50']);
   });
 
+  test('a calculated date chooses an interval without equality keys', async () => {
+    const price = lines.lookup(prices, {when: rsp.validOn(lines.sold.addDays(1), prices.start, prices.end)});
+    const {out} = await collect(oneOutput(lines, {price: price.price}), {
+      lines: 'id,sku,quantity,sold\n1,A,2,2026-01-31\n',
+      prices: 'id,sku,price,start,end\n1,A,10,2026-01-01,2026-02-01\n2,A,20,2026-02-01,\\N\n',
+    });
+    assert.deepEqual(column(out, 'price'), ['20']);
+  });
+
   test('two lookups of one target', async () => {
     const moves = rsp.source('moves', rsp.record({id: rsp.text(), origin: rsp.text(), destination: rsp.text()}, {identity: 'id'}));
     const places = rsp.source('places', rsp.record({code: rsp.text(), city: rsp.text()}, {identity: 'code'}));
@@ -335,9 +354,9 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       id: rsp.text(), low: rsp.decimal(), high: rsp.decimal({nullable: true}), first: rsp.integer(), last: rsp.integer(),
     }, {identity: 'id'}));
     const band = parcels.lookup(bands, {when: [
-      rsp.inRange(parcels.weight, bands.low, bands.high), rsp.inRange(parcels.zone, bands.first, bands.last, 'inclusive')]});
+      rsp.inRange(parcels.weight.times('0.5'), bands.low, bands.high), rsp.inRange(parcels.zone, bands.first, bands.last, 'inclusive')]});
     const {out} = await collect(oneOutput(parcels, {band: band.id}),
-      {parcels: 'id,weight,zone\n1,5,2\n2,10,2\n3,1,9\n', bands: 'id,low,high,first,last\na,0,10,1,2\nb,10,\\N,1,2\n'});
+      {parcels: 'id,weight,zone\n1,10,2\n2,20,2\n3,2,9\n', bands: 'id,low,high,first,last\na,0,10,1,2\nb,10,\\N,1,2\n'});
     assert.deepEqual(column(out, 'band'), ['a', 'b', null]);
   });
 
@@ -360,6 +379,28 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     const reason = refund.lookup(reasons, {on: {code: refund.reason}});
     const {out} = await collect(oneOutput(refund, {id: refund.id, why: reason.label}), some('lines', 'refunds', 'reasons'));
     assert.deepEqual(column(out, 'why'), ['damaged', 'late', 'damaged']);
+  });
+
+  test('a charge that applies per line can include a looked-up fee', async () => {
+    const rate = priced();
+    const charge = rate.price.plus(lines.quantity.times(rate.price));
+    const cost = rsp.case(charge.lessThan('40'), '40', charge);
+    const review = rsp.output('review', {oneRowPer: lines, columns: {cost}});
+    assert.throws(() => review.cost.sum(), /perLine: true/);
+    const total = rsp.output('total', {oneRowPer: [], columns: {cost: review.cost.sum({perLine: true})}});
+    const result = await collect(rsp.recipe('charges', [review, total]), some('lines', 'prices'));
+    assert.equal(result.total[0].cost, '130.00');
+  });
+
+  test('an unrelated detail relationship leaves the selected parents intact', async () => {
+    const refund = lines.details(refunds, {on: {line: lines.id}});
+    const review = rsp.output('review', {oneRowPer: refund, columns: {id: refund.id}});
+    const byReason = reasons.details(refunds, {on: {reason: reasons.code}});
+    const totals = rsp.output('totals', {oneRowPer: reasons, columns: {amount: byReason.amount.sum()}});
+    const before = await collect(rsp.recipe('refunds', review), some('lines', 'refunds'));
+    const after = await collect(rsp.recipe('refunds', [review, totals]), some('lines', 'refunds', 'reasons'));
+    assert.deepEqual(after.review, before.review);
+    assert.deepEqual(column(after.review, '_status'), ['matched', 'matched', 'matched']);
   });
 
   test('eligible and filter', async () => {
@@ -510,7 +551,7 @@ describe('populations', () => {
       [['N', '2026-01', '10.00', 0], ['N', '2026-02', '20.00', 0], ['S', '2026-01', '9.00', 0], ['S', '2026-02', '9.00', 0]]);
     // The goal is one number however many stores repeat it, and however it is named.
     for (const value of [shares.goal, shares.goal.plus(0), regions.goal, regions.goal.plus(0), regions.left])
-      assert.throws(() => value.sum(), /read the one value they share with .single\(\)/);
+      assert.throws(() => value.sum(), /sum at its original grain/);
     regions.share.sum();
   });
   test('allocate', async () => {
@@ -640,8 +681,8 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('prices.sku is text, but lines.quantity is decimal', () => lines.lookup(prices, {on: {sku: lines.quantity}}));
   fails('on.sku: rows match on fields, and A is not one', () => lines.lookup(prices, {on: {sku: 'A'}}));
   fails('reads none', () => lines.lookup(prices, {on: {sku: rsp.constant('text', 'A')}}));
-  fails('validOn(): case(lines.sku.equals("A"), lines.sold, lines.sold) is calculated', () => lines.lookup(prices, {on: {sku: lines.sku},
-    when: rsp.validOn(rsp.case(lines.sku.equals('A'), lines.sold, lines.sold), prices.start, prices.end)}));
+  fails("validOn(): calculate the value from fields of lines", () => lines.lookup(prices, {on: {sku: lines.sku},
+    when: rsp.validOn(rsp.coalesce(price.start, lines.sold).addDays(1), prices.start, prices.end)}));
   fails('on.prices.sku.trim(): prices.sku is not a value of lines rows', () => lines.lookup(prices, {on: [[prices.sku.trim(), prices.sku]]}));
   fails('lines.sku.trim() is not a value of prices rows', () => lines.lookup(prices, {on: [[lines.sku.trim(), lines.sku]]}));
   fails('is not a value of lines_prices rows', () => price.lookup(reasons, {on: {code: lines.sku.trim()}}));
@@ -658,7 +699,7 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   // Summaries.
   fails('q: review.quantity has many values for each row; total it', () => summary({q: review.quantity}));
   fails('x totals nothing', () => summary({q: 'none'}));
-  fails('read the one value they share with .single()', () => review.price.sum());
+  fails('perLine: true', () => review.price.sum());
   fails('review.price.plus(review.quantity) comes from a lookup', () => review.price.plus(review.quantity).sum());
   fails('status is read by where and filter', () => rsp.status(review).max());
   fails('x totals nothing; give it a column such as count(by_sku)', () => rsp.output('x', {oneRowPer: bySku.sku, columns: {}}));
@@ -705,6 +746,40 @@ test('lookups that each read two fields of the one before build in linear time',
   builds({v: chain().a, w: chain().b});
 });
 
+describe('fields named as what every object inherits', () => {
+  for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
+    test(`${name} is read as any other field`, async () => {
+      const cars = rsp.source('cars', rsp.record({id: rsp.text(), [name]: rsp.text()}, {identity: 'id'}));
+      const makers = rsp.source('makers', rsp.record({[name]: rsp.text(), country: rsp.text()}, {identity: name}));
+      const maker = cars.lookup(makers, {on: {[name]: cars[name]}});
+      const review = rsp.output('review', {oneRowPer: cars, columns: {id: cars.id, [name]: cars[name], country: maker.country}});
+      const byMaker = rsp.output('by_maker', {oneRowPer: review[name], columns: {cars: rsp.count(review)}});
+      const recipe = rsp.recipe('cars', [review, byMaker]);
+      assert.equal(JSON.parse(recipe.toJson()).sources[0].projection.fields[name].path, name);
+      const out = await collect(recipe, {cars: `id,${name}\n1,Lotus\n2,Lotus\n`, makers: `${name},country\nLotus,UK\n`});
+      assert.deepEqual(out.review.map(row => [row[name], row.country]), [['Lotus', 'UK'], ['Lotus', 'UK']]);
+      assert.deepEqual(out.by_maker.map(row => [row[name], row.cars]), [['Lotus', 2n]]);
+      // The rows and the output still print, as in an error message.
+      assert.equal(`${cars} ${review}`, `<rows of cars: id, ${name}> <output review: id, ${name}, country>`);
+    });
+    test(`${name} is missing where it was not declared`, () => {
+      const output = rsp.output('review', {oneRowPer: lines, columns: {id: lines.id}});
+      assert.throws(() => lines[name], {name: 'TypeError', message: `lines has no field "${name}"; it has id, sku, quantity, sold`});
+      assert.throws(() => output[name], {name: 'TypeError', message: `output review has no column "${name}"; it has id`});
+    });
+  }
+  test('__proto__ is kept as a field and a column', () => {
+    const cars = rsp.source('cars', rsp.record({id: rsp.text(), ['__proto__']: rsp.text()}, {identity: 'id'}));
+    assert.equal(util.inspect(cars['__proto__']), 'cars.__proto__');
+    const review = rsp.output('review', {oneRowPer: cars, columns: {id: cars.id, ['__proto__']: cars.id}});
+    assert.equal(util.inspect(review['__proto__']), 'review.__proto__');
+    assert.throws(() => lines['__proto__'], {name: 'TypeError', message: /^lines has no field "__proto__"/});
+  });
+  test('rows where a value belongs are named by the error', () => {
+    assert.throws(() => lines.quantity.plus(lines), /lines\.quantity is decimal, and <rows of lines: id, sku, quantity, sold> is not a decimal/);
+    assert.throws(() => rsp.output('x', {oneRowPer: lines, columns: {}, filter: lines}), /and <rows of lines: .*> is not one/);
+  });
+});
 test('values, rows and outputs print as they were written', async () => {
   assert.equal(util.inspect(lines.quantity.times(priced().price).round(2)), 'lines.quantity.times(lines_prices.price).round(2)');
   assert.equal(util.inspect(lines), '<rows of lines: id, sku, quantity, sold>');

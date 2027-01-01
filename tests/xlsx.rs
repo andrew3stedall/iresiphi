@@ -44,6 +44,84 @@ fn standard_1904(b2: &str) -> Parts {
     workbook_parts(&sheet_xml(Some("A1:C2"), &one_row(b2)), true)
 }
 
+#[test]
+fn a_projected_cell_covered_by_a_merge_is_refused_and_inspect_names_it() {
+    let rows = format!(
+        r#"{}<row r="3">{}{}</row>"#,
+        one_row(&inline("B2", "12.50")),
+        inline("A3", "y"),
+        inline("C3", "A")
+    );
+    let sheet = sheet_xml(Some("A1:C3"), &rows).replace(
+        "</worksheet>",
+        r#"<mergeCells count="1"><mergeCell ref="B2:B3"/></mergeCells></worksheet>"#,
+    );
+    let case = Case::new(&workbook_parts(&sheet, false)).nullable_amount();
+    let binding = &case.bindings["lines"];
+    let inspected = iresiphi::inspect(binding, &[], &case.policy).unwrap();
+    let note = inspected.tables[0]
+        .notes
+        .iter()
+        .find(|note| note.code == "MERGED_CELLS")
+        .unwrap();
+    assert_eq!(note.places, ["Review!B2:B3"]);
+    let error = case.read().unwrap_err();
+    assert_eq!(error.code, "XLSX_MERGED_CELL");
+    assert!(error.message.contains("Review!B3"));
+    let full = iresiphi::validation::validate_bound(
+        &case.recipe,
+        &case.bindings,
+        &case.policy,
+        iresiphi::validation::DataChecks::Full,
+    );
+    assert_eq!(full.error().unwrap().code, "XLSX_MERGED_CELL");
+}
+
+/// One record with an amount and one without, and the ranges `merges`.
+fn merged(merges: &[&str]) -> Case {
+    let rows = format!(
+        r#"{}<row r="3">{}{}</row>"#,
+        one_row(&inline("B2", "12.50")),
+        inline("A3", "y"),
+        inline("C3", "A")
+    );
+    let merges: String = merges
+        .iter()
+        .map(|range| format!(r#"<mergeCell ref="{range}"/>"#))
+        .collect();
+    let sheet = sheet_xml(Some("A1:E3"), &rows).replace(
+        "</worksheet>",
+        &format!("<mergeCells>{merges}</mergeCells></worksheet>"),
+    );
+    Case::new(&workbook_parts(&sheet, false)).nullable_amount()
+}
+
+#[test]
+fn merged_cells_that_no_field_reads_do_not_matter() {
+    // Beside the columns, in the headings, below the records, and one cell alone.
+    for merges in [&["D2:E3"][..], &["D1:E1"], &["A9:C12"], &["B3:B3"]] {
+        let rows = merged(merges).read().unwrap();
+        assert_eq!(rows.len(), 2, "{merges:?}");
+        assert_eq!(rows[0].fields["amount"], decimal("12.50"));
+        assert_eq!(rows[1].fields["amount"], Value::Null);
+    }
+}
+
+#[test]
+fn the_first_covered_cell_is_named_whatever_the_order_of_the_ranges() {
+    for merges in [["B2:C2", "B3:C3"], ["B3:C3", "B2:C2"]] {
+        let error = merged(&merges).read().unwrap_err();
+        assert_eq!(error.code, "XLSX_MERGED_CELL");
+        assert!(error.message.contains("Review!C2"), "{}", error.message);
+    }
+}
+
+#[test]
+fn a_merged_row_that_is_left_out_does_not_matter() {
+    let case = merged(&["A3:C3"]).setting("leave_out", json!({"id": "y"}));
+    assert_eq!(case.read().unwrap().len(), 1);
+}
+
 fn dense_inline() -> Parts {
     let mut parts = workbook_parts(&sheet_xml(None, &one_row(&inline("B2", "1.25"))), false);
     set_part(
@@ -614,6 +692,8 @@ fn numeric_cells_use_shortest_roundtrip_decimal_then_declared_rounding() {
     for (stored, rounding, expected) in [
         ("2.675", "half_even", "2.68"),
         ("2.665", "half_even", "2.66"),
+        ("2.665", "half_away_from_zero", "2.67"),
+        ("2.664", "half_away_from_zero", "2.66"),
         ("2.675", "toward_zero", "2.67"),
         ("2.671", "ceiling", "2.68"),
         ("2.671", "away_from_zero", "2.68"),
@@ -626,6 +706,8 @@ fn numeric_cells_use_shortest_roundtrip_decimal_then_declared_rounding() {
         ("0.30000000000000004", "away_from_zero", "0.31"),
         ("-2.675", "half_even", "-2.68"),
         ("-2.675", "toward_zero", "-2.67"),
+        ("-2.665", "half_away_from_zero", "-2.67"),
+        ("-2.664", "half_away_from_zero", "-2.66"),
         ("-2.671", "ceiling", "-2.67"),
         ("-2.671", "away_from_zero", "-2.68"),
         ("-0.0001", "ceiling", "0.00"),
@@ -637,6 +719,7 @@ fn numeric_cells_use_shortest_roundtrip_decimal_then_declared_rounding() {
         ("-1.015", "ceiling", "-1.01"),
         ("-1.015", "away_from_zero", "-1.02"),
         ("1e-100", "half_even", "0.00"),
+        ("1e-100", "half_away_from_zero", "0.00"),
         ("1e-100", "ceiling", "0.01"),
         ("1e-100", "away_from_zero", "0.01"),
         ("-1e-100", "ceiling", "0.00"),
@@ -682,7 +765,7 @@ fn numeric_evidence_records_observed_representation_policy_and_cell() {
     assert_eq!(raw["conversion"], "shortest_roundtrip_decimal");
     assert_eq!(rows[0].reference.location, "Review!2");
     assert_eq!(rows[0].reference.fingerprint.len(), 64);
-    for mode in ["ceiling", "away_from_zero"] {
+    for mode in ["ceiling", "away_from_zero", "half_away_from_zero"] {
         let case = Case::new(&standard(&number("2.671"))).setting(
             "decimal_quantization",
             json!({"amount": {"scale": 2, "rounding": mode}}),
@@ -859,6 +942,85 @@ fn fictitious_fractional_and_out_of_range_serials_fail() {
         };
         let case = Case::new(&parts).excel_dates();
         assert_eq!(case.code(), "INVALID_DATE", "{epoch1904} {serial}");
+    }
+}
+
+/// Read the cells as timestamps of UTC, one workbook for each.
+fn times(epoch1904: bool, serials: &[String]) -> Vec<String> {
+    let texts = serials.iter().map(|serial| {
+        let parts = if epoch1904 {
+            standard_1904(&number(serial))
+        } else {
+            standard(&number(serial))
+        };
+        let case = Case::new(&parts)
+            .amount_type(Type::Timestamp)
+            .setting("excel_dates", json!(["amount"]))
+            .setting("timezone", json!("UTC"));
+        match case.read() {
+            Ok(rows) => match &rows[0].fields["amount"] {
+                Value::Timestamp { value } => value.to_string(),
+                other => panic!("{other:?}"),
+            },
+            Err(error) => error.code,
+        }
+    });
+    texts.collect()
+}
+
+#[test]
+fn a_time_of_day_is_the_one_that_was_entered() {
+    for (epoch1904, first) in [(false, 46_000), (true, 44_538)] {
+        // As programs compute them, with an error in the last digits: a part of a day, a little
+        // less or more than that, and a sum of parts.
+        let halves = (0..48).map(|half| (half, f64::from(first) + f64::from(half) / 48.0));
+        let (mut serials, mut expected) = (Vec::new(), Vec::new());
+        for (half, serial) in halves {
+            let summed = (0..half).fold(f64::from(first), |sum, _| sum + 1.0 / 48.0);
+            for serial in [serial, serial - 4e-11, serial + 4e-11, summed] {
+                serials.push(serial.to_string());
+                let (hour, minute) = (half / 2, half % 2 * 30);
+                expected.push(format!("2025-12-09T{hour:02}:{minute:02}:00Z"));
+            }
+        }
+        assert_eq!(times(epoch1904, &serials), expected);
+    }
+}
+
+#[test]
+fn a_time_is_rounded_to_the_millisecond_and_midnight_is_the_next_day() {
+    let day = 86_400_000.0;
+    let serial = |days: f64, millis: f64| (days + millis / day).to_string();
+    let cases = [
+        (false, serial(46_000.0, 1.0), "2025-12-09T00:00:00.001Z"),
+        (
+            false,
+            serial(46_000.0, day - 1.0),
+            "2025-12-09T23:59:59.999Z",
+        ),
+        (false, serial(46_000.0, day - 0.4), "2025-12-10T00:00:00Z"),
+        (true, serial(44_538.0, day - 0.4), "2025-12-10T00:00:00Z"),
+        // The day before the one that 1900 did not have, that day, and the one after.
+        (false, serial(59.0, day - 1.0), "1900-02-28T23:59:59.999Z"),
+        (false, serial(59.0, day - 0.4), "INVALID_TIMESTAMP"),
+        (false, "60.5".into(), "INVALID_TIMESTAMP"),
+        (false, serial(60.0, day - 0.4), "1900-03-01T00:00:00Z"),
+        (true, "0.25".into(), "1904-01-01T06:00:00Z"),
+        (true, "-0.25".into(), "INVALID_TIMESTAMP"),
+        (false, "0.5".into(), "INVALID_TIMESTAMP"),
+        (
+            false,
+            serial(2_958_465.0, day - 1.0),
+            "9999-12-31T23:59:59.999Z",
+        ),
+        (false, "2958466".into(), "DATE_OUT_OF_RANGE"),
+    ];
+    for (epoch1904, serial, expected) in cases {
+        assert_eq!(
+            times(epoch1904, std::slice::from_ref(&serial)),
+            [expected],
+            "{serial}"
+        );
     }
 }
 
@@ -1084,6 +1246,57 @@ fn relocated_worksheet_parts_are_still_accounted() {
         assert_eq!(case.amount(), decimal("1.00"), "{target} must be readable");
         case.policy.limits.worksheet_cells = 5;
         assert_eq!(case.code(), "RESOURCE_LIMIT", "{target}");
+    }
+}
+
+/// Cells that share a text or a formula each get a copy of it. A sheet with merged cells is
+/// read record by record.
+#[test]
+fn copies_of_what_cells_share_count_toward_the_retained_bytes() {
+    const RECORDS: usize = 40;
+    let long = "9+".repeat(10_000) + "9";
+    let shared_text = |_: usize| r#"t="s"><v>0</v>"#.to_owned();
+    let shared_formula = |row: usize| match row {
+        2 => format!(r#"t="str"><f t="shared" ref="C2:C41" si="0">{long}</f><v>A</v>"#),
+        _ => r#"t="str"><f t="shared" si="0"/><v>A</v>"#.to_owned(),
+    };
+    let merges = r#"<mergeCells count="1"><mergeCell ref="F2:F3"/></mergeCells></worksheet>"#;
+    let cells: [&dyn Fn(usize) -> String; 2] = [&shared_text, &shared_formula];
+    for (cell, end) in cells
+        .into_iter()
+        .flat_map(|cell| [(cell, "</worksheet>"), (cell, merges)])
+    {
+        let rows = (2..RECORDS + 2).map(|row| {
+            format!(
+                r#"<row r="{row}">{}{}<c r="C{row}" {}</c></row>"#,
+                inline(&format!("A{row}"), &format!("x{row}")),
+                inline(&format!("B{row}"), "1.00"),
+                cell(row),
+            )
+        });
+        let rows = header() + &rows.collect::<String>();
+        let sheet = sheet_xml(Some("A1:C41"), &rows).replace("</worksheet>", end);
+        let mut parts = workbook_parts(&sheet, false);
+        set_part(
+            &mut parts,
+            "xl/sharedStrings.xml",
+            format!(
+                r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>{long}</t></si></sst>"#
+            ),
+        );
+        set_part(
+            &mut parts,
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#,
+        );
+        let mut case = Case::new(&parts);
+        let inspected = |case: &Case| iresiphi::inspect(&case.bindings["lines"], &[], &case.policy);
+        case.policy.limits.retained_bytes = long.len() * (RECORDS - 1);
+        assert_eq!(case.code(), "RESOURCE_LIMIT");
+        assert_eq!(inspected(&case).unwrap_err().code, "RESOURCE_LIMIT");
+        case.policy.limits.retained_bytes = 2 * long.len() * RECORDS;
+        assert_eq!(case.read().unwrap().len(), RECORDS);
+        assert_eq!(inspected(&case).unwrap().tables[0].rows, RECORDS);
     }
 }
 

@@ -1,8 +1,8 @@
 # Trace a result back to its inputs
 
-Run a local invoice review, then trace a charge from the supplier's raw line through its mapping and rate. The example generates a three-line fixture and runs on Iresiphi 0.1.0.
+Run a local invoice review, then trace a charge from the supplier's raw line through its mapping and rate. The example generates a three-line fixture and runs on Iresiphi 0.1.1.
 
-You need Rust 1.94.0 (pinned in `rust-toolchain.toml`) to run the Rust example and `python3` to generate the fixture. The Python example and bundle reader run on CPython 3.12 or 3.13 (and CPython 3.14 from a source build) with the `iresiphi` package installed, or with `PYTHONPATH=python` against an in-tree build.
+You need Rust 1.94.0 (pinned in `rust-toolchain.toml`) to run the Rust example and `python3` (or `uv`) to generate the fixture. The Python example and bundle reader run on CPython 3.12 to 3.15 directly via `uv run` (fetching `iresiphi` from PyPI), in an environment with `iresiphi` installed, or with `PYTHONPATH=python` against an in-tree build.
 
 ## 1. Run the checked-in example
 
@@ -56,10 +56,10 @@ resolved lines total `160` billed and `145.00` expected, for a variance of
 `15.00`. The second run reports `149.00` expected and `11.00` variance.
 The unresolved line accounts for `20` billed on both runs.
 
-Run the same workflow from Python once `iresiphi` is installed (CPython 3.12 to 3.14).
+Run the same workflow from Python (using `uv run` to fetch `iresiphi` from PyPI, or `python` in an environment where it is already installed):
 
 ```sh
-python examples/run.py \
+uv run examples/run.py \
   "$demo/recipe.iresiphi" \
   "$demo/bindings.json" \
   "$demo/policy.json" \
@@ -102,7 +102,7 @@ For NDJSON, CSV, XLSX, and SQLite sources, `projection.array` is omitted and eac
 
 A saved `.iresiphi` document holds zero file paths, data, or secrets. At run time you pass two separate JSON documents.
 
-- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `ndjson`, `csv`, `xlsx`, or `sqlite` in the supported preview; `parquet`, `arrow`, `postgres`, and `snowflake` experimentally), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
+- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `ndjson`, `csv`, `xlsx`, or `sqlite` in the supported preview; `pdf`, `parquet`, `arrow`, `postgres`, and `snowflake` experimentally), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
 - `policy.json` restricts file access through `allowed_read_roots` and `allowed_output_roots`, selects `evidence` level (`"problems"` by default, `"full"`, or `"full_compact"`), and configures resource `limits`.
 
 ### Value mappings, multi-hop keys, and validity windows
@@ -165,7 +165,7 @@ The recipe uses these decimal rules.
 
 - Decimal fields declare `{"kind": "decimal"}` with no precision or scale parameters. Iresiphi stores each value as an exact decimal holding up to 38 significant digits and scale 0 to 38, and keeps written trailing zeros.
 - `multiply` keeps the full product scale. `add`, `subtract`, and `sum` keep the larger scale of their inputs.
-- `quantize` rounds explicitly to a target scale (`0` to `38`) using `half_even`, `toward_zero`, `ceiling`, or `away_from_zero`.
+- `quantize` rounds explicitly to a target scale (`0` to `38`) using `half_even`, `toward_zero`, `ceiling`, `away_from_zero`, or `half_away_from_zero`. Ordinary commercial rounding is `half_away_from_zero`; `away_from_zero` moves every inexact value, so `0.121` becomes `0.13`.
 - Currency is a regular string field in the raw data. Project it onto output columns or include it in `group_by` when reconciling multi-currency invoices.
 
 The resulting rows in `bundle-1` show how the calculation depends on the mapping.
@@ -278,7 +278,7 @@ combined variance: {'comparable': '15.00', 'null_rows': 1, 'population': None, '
 Use `iresiphi.read_bundle` (Python), `readBundle` (TypeScript) or `iresiphi::sink::read_bundle` (Rust) to decode logical table names, `\N` nulls, leading backslash escapes, and exact decimal types from `schema.json`.
 
 ```sh
-python -c '
+uv run --no-project --with iresiphi python -c '
 import json, sys
 import iresiphi
 

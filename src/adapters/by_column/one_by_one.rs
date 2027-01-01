@@ -4,8 +4,10 @@
 use super::super::{loading::Panic, values::ValueFailures};
 use super::Checked;
 use super::pieces::{Failure, Place, Progress};
+#[cfg(feature = "pdf")]
+use super::pieces::{Scanned, Stop};
 use super::takes::Take;
-use crate::columns::{FilePlaces, Numbered, Part, part_of};
+use crate::columns::{FilePlaces, Nest, Numbered, OtherPlace, Part, Region, part_of};
 use crate::model::*;
 
 /// About how many records come in one part.
@@ -41,6 +43,13 @@ pub(super) struct OneByOne<'a, 'p> {
     left_out: usize,
     /// The numbers of the others, when they have some of their own.
     numbered: Numbered,
+    /// The position of the page that the next record is on, for a file with pages, with what it
+    /// is in there, and the same of those since the last part.
+    around: Vec<u32>,
+    pages: Nest,
+    /// Where they are on their pages, or each of their fields, when that is kept.
+    regions: Vec<Region>,
+    others: Vec<OtherPlace>,
     /// Those that can be used.
     usable: usize,
     failures: ValueFailures<usize>,
@@ -58,6 +67,10 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             cut: 0,
             left_out: 0,
             numbered: Numbered::default(),
+            around: Vec::new(),
+            pages: Nest::default(),
+            regions: Vec::new(),
+            others: Vec::new(),
             usable: 0,
             failures: ValueFailures::default(),
         }
@@ -76,6 +89,40 @@ impl<'a, 'p> OneByOne<'a, 'p> {
     /// Say the number that the next record has in the file.
     pub(super) fn number(&mut self, number: u64) {
         self.numbered.push(self.rows - self.cut, number);
+    }
+
+    /// Say what the next records are in: the page at a position, and what `around` them is on it.
+    #[cfg(feature = "pdf")]
+    pub(super) fn within(&mut self, around: &[u32]) {
+        self.end_page();
+        self.around = around.to_vec();
+    }
+
+    /// Note what the records are in since the last one that was noted.
+    fn end_page(&mut self) {
+        let rows = (self.rows - self.cut) as u32;
+        let noted = self.pages.ends.last().copied().unwrap_or(0);
+        if !self.around.is_empty() && rows > noted {
+            self.pages.ends.push(rows);
+            self.pages.around.extend_from_slice(&self.around);
+        }
+    }
+
+    /// Keep where the next record is on its page, or where its next field is. All records have
+    /// equally many of these.
+    #[cfg(feature = "pdf")]
+    pub(super) fn region(&mut self, region: Region) {
+        self.regions.push(region);
+    }
+
+    /// Keep one more place of a field of the next record, whose value goes on there.
+    #[cfg(feature = "pdf")]
+    pub(super) fn other_region(&mut self, field: usize, region: Region) {
+        self.others.push(OtherPlace {
+            row: (self.rows - self.cut) as u32,
+            field: field as u32,
+            region,
+        });
     }
 
     /// Note a row that the binding says is no record.
@@ -133,18 +180,32 @@ impl<'a, 'p> OneByOne<'a, 'p> {
         if self.rows - self.cut >= part_of(PART_ROWS) {
             self.cut();
         }
+        self.still_counts()
+    }
+
+    /// Whether what is read here can still count.
+    pub(super) fn still_counts(&self) -> bool {
         self.progress.needs(self.place)
     }
 
     /// End a part.
     fn cut(&mut self) {
+        self.end_page();
         let (file, piece) = self.place;
         let rows = self.rows - self.cut;
         let places = FilePlaces {
             file,
             rows,
-            elements: rows as u32,
+            // A page has its own position, wherever a part of the file starts.
+            elements: if self.around.is_empty() {
+                rows as u32
+            } else {
+                0
+            },
+            nest: std::mem::take(&mut self.pages),
             numbered: std::mem::take(&mut self.numbered),
+            regions: std::mem::take(&mut self.regions),
+            others: std::mem::take(&mut self.others),
             left_out: std::mem::take(&mut self.left_out),
             ..FilePlaces::default()
         };
@@ -156,6 +217,27 @@ impl<'a, 'p> OneByOne<'a, 'p> {
         self.parts.push(part);
         self.place = (file, piece + 1);
         self.cut = self.rows;
+    }
+
+    /// All records as one piece of a file that several threads read, and what else was found
+    /// there. `stop` and `panic` are those of [`Self::finish`].
+    #[cfg(feature = "pdf")]
+    pub(super) fn into_piece(
+        mut self,
+        stop: Option<Box<Error>>,
+        panic: Option<Panic>,
+    ) -> (Part, Scanned) {
+        let place = self.place;
+        self.cut();
+        let scanned = Scanned {
+            usable: self.usable,
+            failures: self.failures,
+            stop: stop.map(|error| -> Stop { Box::new(|_| error) }),
+            panic,
+        };
+        self.progress.found(place, &scanned);
+        let part = self.parts.pop().expect("a part was just added");
+        (part, scanned)
     }
 
     /// All records, and what is wrong with the file. `stop` says why the rest of it cannot be

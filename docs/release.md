@@ -1,13 +1,15 @@
 # Releasing
 
-This is how a release goes from a commit to PyPI. Releases are made by hand from an
-x86_64 Linux machine. There is no CI service. The scope of 0.1.0 is set by the
-[superseding resolution of decision 14](spec/decision-14.md#superseding-resolution-010-distribution-2026-12-19):
-the cp312 and cp313 manylinux_2_28 x86_64 wheels, and nothing else.
+This is how a release goes from a commit to PyPI. A person starts every step. The commit
+is qualified on an x86_64 Linux machine, and the wheels that are uploaded come from the
+[Wheels workflow](ci.md#wheels-for-every-platform). The scope of 0.1.1 is that of 0.1.0, set by the
+last two resolutions of decision 14, on [platforms](spec/decision-14.md#superseding-resolution-010-platforms-2026-12-28)
+and [Python versions](spec/decision-14.md#superseding-resolution-010-python-versions-2026-12-29):
+cp312, cp313, cp314 and cp315 wheels for Linux x86_64, Linux ARM64, macOS arm64 and Windows x86_64.
 
 ## 1. Freeze and qualify the candidate
 
-After the release blockers are merged, freeze the full commit ID on `main` and hold it until the records merge. Every later step uses the wheels built from that commit.
+After the release blockers are merged, freeze the full commit ID on `main` and hold it until the records merge. Every later step uses that commit.
 
 ```sh
 scripts/ci/local.sh --ref <sha>
@@ -19,35 +21,47 @@ the record checks. Changing anything that ships or that the support matrix claim
 means a new candidate: qualify it again, and rerun the [#205](https://github.com/andrew3stedall/iresiphi/issues/205)
 checks the change affects.
 
+While `main` is at the frozen commit, build the wheels to upload:
+
+```sh
+gh workflow run wheels.yml
+gh run list --workflow wheels.yml --limit 1      # its ID is RUN below
+gh run view "$RUN" --json headSha,conclusion     # the frozen commit, and success
+gh run download "$RUN" --name release-wheels --dir "ci-artifacts/release/$RUN"
+```
+
+The local wheels show that the commit passes every check. They are different files from
+those of the workflow, so the records name the hashes in the `SHA256SUMS` of the run.
+
 ## 2. Rehearse
 
 ```sh
 scripts/release/rehearse.sh ci-artifacts/local/<sha>
 ```
 
-The rehearsal publishes nothing. It writes its record to
+The rehearsal uses the local Linux x86_64 wheels and publishes nothing. It writes its record to
 `ci-artifacts/local/<sha>/release-rehearsal/` and fails if any step fails:
 
-1. The upload set is exactly the two wheels. The sdist stays a build input.
+1. The upload set is exactly the four wheels. The sdist stays a build input.
 2. Their SHA-256 matches `SHA256SUMS`, `twine check --strict` passes on the metadata and
    the description PyPI renders, and the contents scan finds no unexpected files, no
    home-directory paths, keys or credentials, and no relative links in the description.
 3. It builds a local package index from the upload set and installs from it offline into
-   fresh CPython 3.12 and 3.13 manylinux_2_28 containers, where the [monthly files script](monthly-files.md) runs.
-4. CPython 3.11 and 3.14, free-threaded 3.14, PyPy 3.12 and musl must each find no
+   fresh CPython 3.12 to 3.15 manylinux_2_28 containers, where the [monthly files script](monthly-files.md) runs.
+4. CPython 3.11, free-threaded 3.14 and 3.15, PyPy 3.12 and musl must each find no
    matching distribution.
 
 ### Replay both workflows
 
 Use the reviewed private folder as `DATA`. Run from the repository root with
-`SHA` set to the frozen commit. Keep the folder and all detailed results private.
+`RUN` set to the ID of the Wheels run. Keep the folder and all detailed results private.
 
 ```bash
 set -eu
-for version in 3.12 3.13; do
+for version in 3.12 3.13 3.14 3.15; do
   envdir=$(mktemp -d)
   "python$version" -m venv "$envdir"
-  "$envdir/bin/python" -m pip install --no-index --no-deps --find-links="ci-artifacts/local/$SHA/dist" --only-binary=:all: iresiphi==0.1.0
+  "$envdir/bin/python" -m pip install --no-index --no-deps --find-links="ci-artifacts/release/$RUN/dist" --only-binary=:all: iresiphi==0.1.1
   "$envdir/bin/python" -I scripts/release/replay.py "$DATA"
 done
 ```
@@ -65,10 +79,9 @@ into a wheel. On a branch from `main`:
 - Replace the qualification, rehearsal and decision records, add the replay verdicts, update the release index, label older studies as history and fill in `docs/release/<version>/go-no-go.md`.
   Each gate links its evidence and names the wheel hashes it covers.
 - In `docs/release/<version>/notes.md`, state the candidate status until publication is verified.
-- Change the install instructions in `README.md` and `docs/quickstart.md` from the
-  local wheel to `pip install iresiphi==<version>`.
+- Change the install instructions in `README.md` and `docs/quickstart.md` if needed for the published version (favouring `uv`, e.g. `uv add iresiphi` / `uv pip install iresiphi==<version>`).
 
-Each record must name the frozen commit and both wheel hashes. Stop on any
+Each record must name the frozen commit, and the go/no-go record the Wheels run and the hashes of its sixteen wheels. Stop on any
 missing, failed or inconsistent evidence or open blocker. Review the diff.
 Allow only release records and install lines in the root README and quickstart.
 Any change to wheel inputs, including the Python README, restarts qualification.
@@ -91,44 +104,39 @@ git tag -a v<version> <release-commit> -m "iresiphi <version>, wheels built from
 git push origin v<version>
 ```
 
-Upload the rehearsed files, which are the exact bytes that were qualified, to TestPyPI
-first. Then install from TestPyPI into a fresh supported container and run that
-version's monthly files script:
+Upload the wheels of the run to TestPyPI, and when that workflow has passed, to PyPI:
 
 ```sh
-set -eu
-release="ci-artifacts/local/$SHA/release-rehearsal"
-verify_index() {
-  python3 scripts/release/check_index.py "$1" "ci-artifacts/local/$SHA/SHA256SUMS"
-  for abi in cp312-cp312 cp313-cp313; do
-    docker run --rm -v "$PWD/examples:/examples:ro" \
-      quay.io/pypa/manylinux_2_28_x86_64@sha256:9555ba6c479fa69a2aa80ad1dc57154a60d562b19df159361d9379a02beb1e36 \
-      bash -ec '
-      "/opt/python/$1/bin/python" -m venv /tmp/v
-      /tmp/v/bin/pip install --no-cache-dir --index-url "https://$2/simple/" iresiphi==0.1.0
-      cd /tmp
-      /tmp/v/bin/python /examples/quickstart/quickstart.py work' bash "$abi" "$1"
-  done
-}
-"$release/.tools/bin/twine" upload --repository testpypi "$release"/upload/*.whl
-verify_index test.pypi.org
-"$release/.tools/bin/twine" upload "$release"/upload/*.whl
-verify_index pypi.org
+gh workflow run publish.yml -f run_id="$RUN" -f index=testpypi
+gh workflow run publish.yml -f run_id="$RUN" -f index=pypi
 ```
 
-Resume a partial upload with only the missing verified file. Never move the tag.
-A project-scoped token can't be created until the project exists. Make the first
-upload with an account-wide API token, then straight away create a token scoped to
-`iresiphi` for later releases and revoke the account-wide one. Never upload a rebuilt
-file: PyPI refuses to reuse a file name, and a rebuilt wheel would not be the one that
-was qualified.
+The workflow builds nothing. It accepts only a successful Wheels run on `main`, checks the
+sixteen files against their hashes, uploads them, compares what the index lists with the
+record, and installs from the index on all four platforms with all four Python versions, where
+the monthly files script runs. If an upload stops halfway, start it again with the same
+run: it adds only what is missing. PyPI refuses to reuse a file name, so never publish a
+second run under the same version. Never move the tag.
+
+### Setting up the indexes, once
+
+The workflow uploads through trusted publishing, so there is no token to store.
+
+1. On GitHub, under Settings, Environments, create `testpypi` and `pypi`. Give `pypi`
+   yourself as a required reviewer, so that each upload waits for approval.
+2. On [PyPI](https://pypi.org/manage/account/publishing/) and on
+   [TestPyPI](https://test.pypi.org/manage/account/publishing/), which has separate
+   accounts, add a pending GitHub publisher: project `iresiphi`, owner `andrew3stedall`,
+   repository `iresiphi`, workflow `publish.yml`, environment `pypi` or `testpypi`.
+
+A pending publisher does not reserve the name. The first upload creates the project.
 
 ## Yanking a bad release
 
 A file can't be replaced once it is on PyPI. If a release is wrong:
 
 1. Yank it on PyPI under Manage, Releases, Options, Yank, giving the
-   reason. pip then skips it unless a requirement pins that exact version. Yanking is
+   reason. `uv` and `pip` then skip it unless a requirement pins that exact version. Yanking is
    reversible and does not delete anything.
 2. Open an issue that states what is wrong, which versions it affects, and what to use
    instead. Link it from the release notes.

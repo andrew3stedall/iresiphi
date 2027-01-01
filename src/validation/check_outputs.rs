@@ -144,6 +144,15 @@ fn check_measure_type(r: &Recipe, out: &Output, aggregate: &GroupAggregate, faul
         );
         faults.fail(subject, error("UNSUPPORTED_OPERATION", message));
     }
+    if aggregate.per_line && aggregate.function != AggregateFunction::Sum {
+        faults.fail(
+            subject,
+            error(
+                "UNSUPPORTED_OPERATION",
+                "per_line applies only to sum measures",
+            ),
+        );
+    }
     let type_of = |e: &Expr| line_type(e, r, out);
     let typed = |e: &Expr| type_of(e).map(drop);
     let sound = faults.expression(subject, &aggregate.expr, Place::Line(out), &typed)
@@ -214,15 +223,34 @@ fn check_grouping(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) 
             faults.fail(subject, error("INVALID_OUTPUT", "column_order must list each visible aggregate and computed column exactly once on a grouped output"));
         }
     }
-    let names_parent =
-        |rel: &Relationship| rel.to == out.anchor && rel.cardinality == Cardinality::OneToMany;
-    // A relationship that could not be read may be the one.
-    if out.detail && !r.relationships.iter().any(names_parent) && !faults.relies_on_document() {
-        let message = format!(
-            "detail output {} needs a one_to_many relationship to its anchor {} that names the parent",
-            out.id, out.anchor
+    if !out.detail && out.detail_relationship.is_some() {
+        faults.fail(
+            subject,
+            error(
+                "INVALID_DETAIL",
+                "detail_relationship requires detail: true",
+            ),
         );
-        faults.fail(subject, error("INVALID_DETAIL", message));
+    } else if out.detail && !faults.relies_on_document() {
+        let mut parents = out.detail_relationships(r);
+        let problem = match (parents.next(), parents.next(), &out.detail_relationship) {
+            (Some(_), None, _) => None,
+            (None, _, Some(id)) => Some(format!(
+                "detail_relationship {id} must name a one_to_many relationship to anchor {}",
+                out.anchor
+            )),
+            (None, _, None) => Some(format!(
+                "detail output {} needs a one_to_many relationship to its anchor {} that names the parent",
+                out.id, out.anchor
+            )),
+            (Some(_), Some(_), _) => Some(format!(
+                "several one_to_many relationships reach {}; set detail_relationship to name the parent relationship for {}",
+                out.anchor, out.id
+            )),
+        };
+        if let Some(message) = problem {
+            faults.fail(subject, error("INVALID_DETAIL", message));
+        }
     }
     for g in &out.group_by {
         if !out.columns.iter().any(|c| c.name == *g) {
@@ -300,7 +328,8 @@ fn check_reduction(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Resu
             &out.anchor,
         )?;
     }
-    if ownership(&expr, r, &out.anchor) != Ownership::Broadcast {
+    let owner = ownership(&expr, r, &out.anchor);
+    if !matches!(owner, Ownership::Broadcast | Ownership::Context) {
         return Ok(());
     }
     match aggregate.function {
@@ -311,7 +340,7 @@ fn check_reduction(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Resu
                 aggregate.name
             ),
         )),
-        AggregateFunction::Sum => Err(error(
+        AggregateFunction::Sum if !aggregate.per_line || owner == Ownership::Context => Err(error(
             "GRAIN_VIOLATION",
             format!(
                 "measure {} sums a value broadcast along a to-one path; it is context, not additive at {} grain; aggregate it from its original source",

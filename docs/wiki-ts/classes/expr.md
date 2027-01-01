@@ -29,10 +29,10 @@ All arithmetic methods require `K` to be `'decimal'` or `'integer'` (`Numeric`).
 | `plus` | `expr.plus(other: Operand<K>)` | `other`: same numeric type (`Expr<K>`, safe integer `number`/`bigint`, or exact decimal `string` for decimals). | `Expr<K>` |
 | `minus` | `expr.minus(other: Operand<K>)` | `other`: same numeric type. | `Expr<K>` |
 | `times` | `expr.times(other: Operand<K>)` | `other`: same numeric type. | `Expr<K>` |
-| `divide` | `expr.divide(other: Operand<K>, options: Division)` | `other`: same numeric type. `options`: `{scale: number (0..38, required), rounding?: Rounding ('half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero', default 'half_even'), onZero?: 'error' \| 'null' (default 'error')}`. | `Expr<'decimal'>` |
+| `divide` | `expr.divide(other: Operand<K>, options: Division)` | `other`: same numeric type. `options`: `{scale: number (0..38, required), rounding?: Rounding ('half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero' \| 'half_away_from_zero', default 'half_even'), onZero?: 'error' \| 'null' (default 'error')}`. | `Expr<'decimal'>` |
 | `negate` | `expr.negate()` | *(none)* | `Expr<K>` |
 | `abs` | `expr.abs()` | *(none)* | `Expr<K>` |
-| `round` | `expr.round(scale: number, rounding?: Rounding)` | *(Decimal only)* `scale`: integer `0..38`. `rounding`: `'half_even'` (default), `'toward_zero'`, `'ceiling'`, or `'away_from_zero'`. | `Expr<'decimal'>` |
+| `round` | `expr.round(scale: number, rounding?: Rounding)` | *(Decimal only)* `scale`: integer `0..38`. `rounding`: `'half_even'` (default), `'toward_zero'`, `'ceiling'`, `'away_from_zero'`, or `'half_away_from_zero'` ([compared below](#rounding-modes)). | `Expr<'decimal'>` |
 
 ```ts
 const gross = line.qty.times(price.unitPrice);
@@ -42,6 +42,18 @@ const reversed = net.negate();
 const magnitude = net.abs();
 const rounded = net.round(2, 'half_even');
 ```
+
+#### Rounding modes
+
+Ordinary commercial rounding, which is what many invoices and Excel's `ROUND` do, is `'half_away_from_zero'`. `'away_from_zero'` is not: it moves every value that is not exact.
+
+| Mode | 0.121 | 0.125 | -0.125 | Rule |
+| --- | --- | --- | --- | --- |
+| `'half_even'` (default) | 0.12 | 0.12 | -0.12 | To the nearest; an exact half goes to the even digit. |
+| `'half_away_from_zero'` | 0.12 | 0.13 | -0.13 | To the nearest; an exact half goes away from zero. |
+| `'toward_zero'` | 0.12 | 0.12 | -0.12 | Drops the digits past `scale`. |
+| `'ceiling'` | 0.13 | 0.13 | -0.12 | Up, toward positive infinity. |
+| `'away_from_zero'` | 0.13 | 0.13 | -0.13 | Away from zero, whatever is left over. |
 
 ---
 
@@ -193,7 +205,7 @@ Applies to `.details()` rows or columns of an earlier `Output`.
 
 | Method | Signature | Parameters & Defaults | Returns |
 | --- | --- | --- | --- |
-| `sum` | `expr.sum(options?: Where)` | *(Numeric only)* `options.where`: optional `Expr<'boolean'>` filtering rows for this total only. | `Expr<K>` |
+| `sum` | `expr.sum(options?: Where & {perLine?: boolean})` | *(Numeric only)* `where` selects rows. Set `perLine: true` when a lookup-based charge applies once per output row. | `Expr<K>` |
 | `min` | `expr.min(options?: Where)` | `options.where`: optional `Expr<'boolean'>`. | `Expr<K>` |
 | `max` | `expr.max(options?: Where)` | `options.where`: optional `Expr<'boolean'>`. | `Expr<K>` |
 | `average` | `expr.average(options: Average)` | *(Numeric only)* `options`: `{scale: number (0..38, required), rounding?: Rounding (default 'half_even'), where?: Expr<'boolean'>}`. Returns `null` when no non-null values exist. | `Expr<'decimal'>` |
@@ -277,7 +289,7 @@ const remaining = rsp.constant('decimal', 100).minus(share);
 - **Null comparison**: `line.code.equals(null as any)` throws `TypeError`; write `line.code.isNull()`.
 - **Mixing `integer` and `decimal` `Expr`**: `line.qtyInt.times(price.unitPrice)` is a TypeScript compile error and runtime `TypeError`; write `line.qtyInt.toDecimal().times(price.unitPrice)`.
 - **Empty `isIn([])`**: Throws `TypeError`; `isIn` requires a non-empty array. Large arrays are automatically balanced into a binary tree of `or` nodes to avoid JSON depth limits.
-- **Summing a looked-up value in a summary**: Calling `.sum()` on a column that came solely from a lookup throws `TypeError` to prevent double-counting; use `.single()` or multiply by a row-owned value first.
+- A default sum rejects values that may repeat a lookup amount. Use `.single()` for a value every row in the group shares. Use `review.expected.sum({perLine: true})` for an expected charge incurred on each row.
 - **`.single()` on `.details()` rows**: Throws `TypeError`; `.single()` only applies to summary groups of an earlier `Output`.
 
 ---

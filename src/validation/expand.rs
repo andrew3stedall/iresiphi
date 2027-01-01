@@ -18,7 +18,7 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
     let owner = |e: &Expr| ownership(e, r, &out.anchor);
     let column = |name: &str| out.columns.iter().find(|c| c.name == name);
     let in_group = |name: &str| match out.aggregates.iter().find(|a| a.name == name) {
-        Some(a) if a.context => Ownership::Broadcast,
+        Some(a) if a.context => Ownership::Context,
         Some(a) if matches!(a.function, AggregateFunction::Min | AggregateFunction::Max) => {
             match line_scope(&a.expr, out, Purpose::Lineage).map(|e| owner(&e)) {
                 Ok(Ownership::Repeated) => Ownership::Repeated,
@@ -32,7 +32,7 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
         if let Some(window) = out.windows.iter().find(|window| window.name == name) {
             return Ok((
                 Some(super::check_outputs::window_type(r, out, window)?),
-                Ownership::Broadcast,
+                Ownership::Context,
             ));
         }
         if out.graduated.iter().any(|tier| tier.name == name)
@@ -58,7 +58,11 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
         .filter_map(|name| {
             let (data_type, owner) = typed(name).ok()?;
             let rows = Field {
-                path: owner.name().into(),
+                path: match owner {
+                    Ownership::Context => "reduced_context",
+                    other => other.name(),
+                }
+                .into(),
                 data_type: data_type.unwrap_or(Type::String),
                 nullable: true,
                 header: false,
@@ -147,6 +151,7 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
 /// its parts; the parts keep theirs.
 fn stack_ownership(expanded: &Recipe, out: &Output, rows: &mut Source) {
     let rank = |path: &str| match path {
+        "reduced_context" => 4,
         "broadcast" => 3,
         "repeated" => 2,
         "owned" => 1,

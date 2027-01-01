@@ -214,6 +214,70 @@ fn a_summary_reads_the_rows_a_filter_kept() {
 }
 
 #[test]
+fn a_status_that_the_rows_never_have_is_warned_about() {
+    let is =
+        |output: &str, word: &str| binary("equal", own(output, "_status"), lit("string", word));
+    // Each output keeps the rows with `word`; `lines` counts the rows of `review` with it.
+    let outputs = |word: &str| {
+        let mut groups = summary(
+            "groups",
+            "review",
+            &["region"],
+            &[("billed", "sum", "billed")],
+        );
+        groups["filter"] = is("groups", word);
+        let mut lines = summary("lines_with", "review", &[], &[("billed", "sum", "billed")]);
+        lines["aggregates"][0]["filter"] = is("lines_with", word);
+        [groups, lines]
+    };
+    let warned = |word: &str| {
+        let f = fixture(&outputs(word));
+        let recipe = Recipe::from_json(&f.doc.to_string()).unwrap();
+        let checked = validate(&recipe);
+        assert!(checked.valid && checked.error().is_none());
+        let report = f.run();
+        assert!(
+            report.status.as_str().starts_with("succeeded"),
+            "{:?}",
+            report.diagnostics
+        );
+        let of = |found: &[Error]| -> Vec<String> {
+            let found = found.iter().filter(|d| d.code == "IMPOSSIBLE_STATUS");
+            found.map(|d| d.subject.clone().unwrap()).collect()
+        };
+        assert_eq!(of(&report.diagnostics), of(&checked.warnings), "{word}");
+        of(&checked.warnings)
+    };
+    let (groups, lines) = ("output:groups/filter", "output:lines_with/aggregate:billed");
+    assert!(warned("matched").is_empty());
+    assert_eq!(warned("unresolved"), [lines]);
+    assert_eq!(warned("incomplete"), [lines]);
+    assert_eq!(warned("unmatched"), [groups]);
+    assert_eq!(warned("Unmatched"), [groups, lines]);
+}
+
+#[test]
+fn a_summary_of_a_stack_reads_the_statuses_of_its_parts() {
+    let part = |id: &str| {
+        json!({"id":id,"anchor":"lines","columns":[
+            {"name":"billed","expr":own("lines","billed")}]})
+    };
+    let warnings = |word: &str| {
+        let stack = json!({"id":"both","anchor":"one","stack":["two"],"columns":[
+            {"name":"billed","expr":own("one","billed")}]});
+        let mut total = summary("total", "both", &[], &[("billed", "sum", "billed")]);
+        let is = binary("equal", lit("string", word), own("total", "_status"));
+        total["aggregates"][0]["filter"] = json!({"op":"not","expr":is});
+        let f = fixture(&[part("one"), part("two"), stack, total]);
+        let checked = validate(&Recipe::from_json(&f.doc.to_string()).unwrap());
+        assert!(checked.valid, "{:?}", checked.checks);
+        checked.warnings.len()
+    };
+    assert_eq!(warnings("duplicate"), 0);
+    assert_eq!(warnings("unresolved"), 1);
+}
+
+#[test]
 fn three_stages_carry_the_status_of_the_first() {
     let by_customer = summary(
         "by_customer",

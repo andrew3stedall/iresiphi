@@ -33,7 +33,9 @@ from .authoring import (
     integer, join_text, month, output, period, population, recipe, source, stack, status, text, timestamp, valid_on, window,
 )
 from .build import policy
-from .files import arrow, arrow_table, csv, json, ndjson, parquet, postgres, snowflake, sqlite, xlsx
+from .files import (
+    FieldLocation, FieldLocations, LabelRule, PageContent, PageGroup, PdfPages, ProposedLabel, arrow, arrow_table, csv, json, ndjson, parquet, pdf, postgres, snowflake, sqlite, xlsx,
+)
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
 __all__ = [
@@ -79,6 +81,14 @@ __all__ = [
     "csv",
     "xlsx",
     "sqlite",
+    "pdf",
+    "FieldLocation",
+    "FieldLocations",
+    "LabelRule",
+    "PageContent",
+    "PageGroup",
+    "PdfPages",
+    "ProposedLabel",
     "policy",
     "inspect",
     "Recipe",
@@ -119,7 +129,7 @@ cleanup_staging = _native.cleanup_staging
 from_tagged = _native.from_tagged
 
 
-def inspect(file, *, key=(), policy=None):
+def inspect(file, *, key=(), policy=None, layout=False):
     """What ``file`` holds, for writing a recipe that reads it::
 
         found = rsp.inspect(rsp.csv("lines.csv"), key=["invoice", "line"])
@@ -132,9 +142,15 @@ def inspect(file, *, key=(), policy=None):
     you. ``key`` is a column, or a list of them, to check for being unique. ``notes`` are
     the rows and columns that a run would refuse or might misread.
 
+    Of PDF files it also says what the ``pages`` are: how large, and whether each has text that
+    can be read or only images, as a scan has. With ``mode="document"`` it proposes ``labels``.
+
+    Set ``layout=True`` to include a PDF's bounding boxes. Pass the report to
+    ``iresiphi.pdf_layout.html`` to view the boxes and draw extraction areas.
+
     The report has no values of the file, unless ``policy`` sets ``diagnostic_values``.
     Each column then has ``samples``."""
-    return _native.inspect(file, build._list(key), policy)
+    return _native.inspect(file, build._list(key), policy, layout)
 
 
 def load(path):

@@ -209,10 +209,10 @@ static DATES: LazyLock<Vec<KnownDate>> = LazyLock::new(|| {
 /// stands before one that it starts or ends with.
 const SYMBOLS: &[&str] = &[
     "US$", "AU$", "NZ$", "CA$", "HK$", "A$", "C$", "S$", "R$", "$", "€", "£", "¥", "₹", "₩", "₺",
-    "₽", "฿", "₫", "₪", "₴", "₦", "%", "AUD", "USD", "EUR", "GBP", "NZD", "CAD", "JPY", "CNY",
-    "INR", "CHF", "SEK", "NOK", "DKK", "SGD", "HKD", "ZAR", "BRL", "MXN", "PLN", "CZK", "HUF",
-    "TRY", "THB", "IDR", "MYR", "PHP", "KRW", "AED", "SAR", "kr.", "kr", "zł", "Kč", "Ft", "Rs.",
-    "Rs", "RM",
+    "₽", "฿", "₫", "₪", "₴", "₦", "AUD", "USD", "EUR", "GBP", "NZD", "CAD", "JPY", "CNY", "INR",
+    "CHF", "SEK", "NOK", "DKK", "SGD", "HKD", "ZAR", "BRL", "MXN", "PLN", "CZK", "HUF", "TRY",
+    "THB", "IDR", "MYR", "PHP", "KRW", "AED", "SAR", "kr.", "kr", "zł", "Kč", "Ft", "Rs.", "Rs",
+    "RM",
 ];
 
 /// The number formats a column can still have. Which separators it uses are tried side by
@@ -222,25 +222,73 @@ struct Numbers {
     formats: Vec<NumberWay>,
     /// Whether a value has a comma, without which `,` is not its decimal sign.
     comma: bool,
+    /// Whether a value shows what a comma marks, as `12,5` and `1,250.50` do.
+    comma_shown: bool,
+    /// The first values with a comma that can mark thousands or decimals, as in `1,250`.
+    comma_places: Vec<String>,
+    marked_percent: bool,
+    unmarked_number: bool,
+}
+
+/// What a comma marks in a number.
+#[derive(Clone, Copy, PartialEq)]
+enum Comma {
+    Thousands,
+    Decimals,
 }
 
 struct NumberWay {
     format: NumberFormat,
     declared: bool,
+    /// Whether it is declared for this column, and so says what a comma is if it reads one.
+    own: bool,
     /// Whether each value so far is a whole number.
     whole: bool,
     misses: Misses,
 }
 
+impl NumberWay {
+    /// What a comma marks in this format, if it is one to try that has no other separator.
+    fn comma(&self) -> Option<Comma> {
+        match (self.format.thousands, self.format.decimal) {
+            _ if self.declared => None,
+            (Some(','), '.') => Some(Comma::Thousands),
+            (None, ',') => Some(Comma::Decimals),
+            _ => None,
+        }
+    }
+}
+
+/// A column whose commas can all mark thousands or decimals.
+pub(super) struct UnclearComma<'a> {
+    /// The format for each, as a binding writes it.
+    pub(super) thousands: Json,
+    pub(super) decimals: Json,
+    pub(super) places: &'a [String],
+}
+
 impl Numbers {
-    fn new(declared: &[NumberFormat]) -> Self {
-        let way = |format, declared| NumberWay {
+    /// For the column `name`. A format that is declared for it comes before those that are
+    /// declared for other fields.
+    fn new(declared: &[(Option<String>, NumberFormat)], name: &str) -> Self {
+        let way = |format, declared, own| NumberWay {
             format,
             declared,
+            own,
             whole: true,
             misses: Misses::default(),
         };
-        let mut formats: Vec<_> = declared.iter().map(|f| way(f.clone(), true)).collect();
+        // The column of a JSON file is a pointer, and its field often has the name at the end.
+        let last = name.rsplit('/').next();
+        let own = |field: &Option<String>| {
+            let field = field.as_deref();
+            field.is_none_or(|field| field == name || Some(field) == last)
+        };
+        let declared = declared.iter();
+        let mut formats: Vec<_> = declared
+            .map(|(field, format)| way(format.clone(), true, own(field)))
+            .collect();
+        formats.sort_by_key(|way| !way.own);
         for thousands in [None, Some(','), Some('.'), Some(' '), Some('\'')] {
             for decimal in ['.', ','] {
                 if thousands != Some(decimal) {
@@ -248,14 +296,21 @@ impl Numbers {
                         thousands,
                         decimal,
                         symbol: None,
+                        percent: false,
                         negative: Negative::Minus,
                     };
-                    formats.push(way(format, false));
+                    formats.push(way(format, false, false));
                 }
             }
         }
-        let comma = false;
-        Self { formats, comma }
+        Self {
+            formats,
+            comma: false,
+            comma_shown: false,
+            comma_places: Vec::new(),
+            marked_percent: false,
+            unmarked_number: false,
+        }
     }
 
     fn see(&mut self, text: &str, values: usize, place: &dyn Fn() -> String) {
@@ -264,18 +319,37 @@ impl Numbers {
         }
         // Every format reads a short run of digits as the same whole number.
         if (1..=18).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()) {
+            self.unmarked_number = true;
             return;
         }
         self.comma |= text.contains(',');
         self.learn(text);
+        let (mut as_thousands, mut as_decimals) = (false, false);
         self.formats.retain_mut(|way| {
             let plain = way.format.read(text);
             let fits = plain
                 .as_deref()
                 .is_some_and(|plain| crate::scalar::plain_text(plain).is_ok());
+            if fits {
+                if text.contains('%') {
+                    self.marked_percent |=
+                        way.format.percent || way.format.symbol.as_deref() == Some("%");
+                } else {
+                    self.unmarked_number = true;
+                }
+            }
             way.whole &= !fits || plain.is_some_and(|plain| plain.parse::<i64>().is_ok());
+            match way.comma() {
+                Some(Comma::Thousands) => as_thousands = fits,
+                Some(Comma::Decimals) => as_decimals = fits,
+                None => {}
+            }
             way.misses.saw(fits, values, place)
         });
+        self.comma_shown |= as_thousands != as_decimals;
+        if as_thousands && as_decimals && text.contains(',') && self.comma_places.len() < PLACES {
+            self.comma_places.push(place());
+        }
     }
 
     /// Take the symbol or the negative sign from `text` if it is the first to have one,
@@ -291,11 +365,12 @@ impl Numbers {
         if text.trim_start_matches('-').bytes().all(bare) {
             return;
         }
-        let mut found = (symbol.clone(), negative);
-        if symbol.is_none() {
-            let inner = text.trim_matches(['-', '+', '(', ')', ' ', '\u{a0}']);
+        let inner = text.trim_matches(['-', '+', '(', ')', ' ', '\u{a0}']);
+        let mut found = (symbol.clone(), negative, way.format.percent);
+        if symbol.is_none() && !way.format.percent {
             let symbol = |s: &&&str| inner.starts_with(**s) || inner.ends_with(**s);
             found.0 = SYMBOLS.iter().find(symbol).map(|s| s.to_string());
+            found.2 = found.0.is_none() && inner.ends_with('%');
         }
         if negative == Negative::Minus {
             if text.contains('(') {
@@ -304,12 +379,13 @@ impl Numbers {
                 found.1 = Negative::TrailingMinus;
             }
         }
-        if found == (symbol, negative) {
+        if found == (symbol, negative, way.format.percent) {
             return;
         }
         let with_found = |way: &NumberWay| NumberFormat {
             symbol: found.0.clone(),
             negative: found.1,
+            percent: found.2,
             ..way.format
         };
         let tried = self.formats.iter().filter(|way| !way.declared);
@@ -320,10 +396,26 @@ impl Numbers {
         }
     }
 
+    /// The formats in which a comma marks thousands and decimals, when both read the same
+    /// values. None when another format reads more, or one that is declared for this column
+    /// reads as many.
+    fn unclear_comma(&self) -> Option<(&NumberWay, &NumberWay)> {
+        if self.comma_shown || self.comma_places.is_empty() {
+            return None;
+        }
+        let way = |comma| self.formats.iter().find(|way| way.comma() == Some(comma));
+        let (thousands, decimals) = (way(Comma::Thousands)?, way(Comma::Decimals)?);
+        let misses = thousands.misses.count;
+        let settles =
+            |way: &NumberWay| way.misses.count < misses || (way.own && way.misses.count == misses);
+        let settled = self.formats.iter().any(settles);
+        (!settled).then_some((thousands, decimals))
+    }
+
     /// The formats to report. One that fits no better than a simpler one is left out, as
     /// is a decimal comma in a column without commas.
-    fn found(&self) -> impl Iterator<Item = &NumberWay> {
-        self.formats.iter().filter(|way| {
+    fn found(&self) -> Vec<&NumberWay> {
+        let found = self.formats.iter().filter(|way| {
             let NumberFormat {
                 thousands, decimal, ..
             } = way.format;
@@ -336,16 +428,25 @@ impl Numbers {
             let separates = thousands.is_none() || !self.formats.iter().any(|w| simpler(&w));
             let comma = decimal == '.' || self.comma || thousands == Some('.');
             way.declared || (separates && comma)
-        })
+        });
+        let mut found: Vec<_> = found.collect();
+        // Amounts seldom have three decimals in every value that has any.
+        if self.unclear_comma().is_some() {
+            found.sort_by_key(|way| way.format.decimal == ',');
+        }
+        found
     }
 }
 
-/// The formats a binding declares, for any of its fields. `inspect` has no fields to match
-/// them with, so each is tried on every column.
+/// The formats a binding declares, for any of its fields. `inspect` has no recipe that says
+/// which column a field reads, so each is tried on every column.
 #[derive(Default)]
 pub(super) struct Declared {
     dates: Vec<DateFormat>,
-    numbers: Vec<NumberFormat>,
+    /// Each with the name of its field, or without one when it is for the whole file.
+    numbers: Vec<(Option<String>, NumberFormat)>,
+    /// Whether the binding could declare any.
+    has_formats: bool,
 }
 
 impl Declared {
@@ -354,7 +455,15 @@ impl Declared {
             let setting = setting.to_owned();
             move |why: String| super::err("INVALID_BINDING", format!("{setting}: {why}"))
         };
-        let mut declared = Self::default();
+        let of_table = binding.settings.get("mode").and_then(Json::as_str) == Some("table");
+        let mut declared = Self {
+            has_formats: match binding.adapter {
+                Adapter::Sqlite => false,
+                Adapter::Pdf => of_table,
+                _ => true,
+            },
+            ..Self::default()
+        };
         match binding.settings.get(DATE_FORMAT) {
             None => {}
             Some(Json::Object(fields)) => {
@@ -370,21 +479,23 @@ impl Declared {
         match binding.settings.get(NUMBER_FORMAT) {
             None => {}
             Some(Json::Object(fields)) if fields.values().any(Json::is_object) => {
-                for format in fields.values() {
+                for (field, format) in fields {
                     let format = NumberFormat::from_json(format).map_err(invalid(NUMBER_FORMAT))?;
-                    declared.numbers.push(format);
+                    declared.numbers.push((Some(field.clone()), format));
                 }
             }
-            Some(format) => declared
-                .numbers
-                .push(NumberFormat::from_json(format).map_err(invalid(NUMBER_FORMAT))?),
+            Some(format) => {
+                let format = NumberFormat::from_json(format).map_err(invalid(NUMBER_FORMAT))?;
+                declared.numbers.push((None, format));
+            }
         }
         Ok(declared)
     }
 }
 
 impl Readings {
-    pub(super) fn new(adapter: Adapter, declared: &Declared) -> Self {
+    /// For the column `name`.
+    pub(super) fn new(adapter: Adapter, declared: &Declared, name: &str) -> Self {
         let plain = [
             Type::Boolean,
             Type::Date,
@@ -393,9 +504,8 @@ impl Readings {
             Type::Decimal,
             Type::String,
         ];
-        let (mut dates, mut numbers) = (Vec::new(), Numbers::new(&declared.numbers));
-        // A SQLite binding has no setting for a format.
-        if adapter == Adapter::Sqlite {
+        let (mut dates, mut numbers) = (Vec::new(), Numbers::new(&declared.numbers, name));
+        if !declared.has_formats {
             numbers.formats.clear();
         } else {
             let declared = declared.dates.iter().cloned().map(Dates::Declared);
@@ -422,6 +532,22 @@ impl Readings {
 
     pub(super) fn stored(&self) -> &BTreeMap<Stored, usize> {
         &self.stored
+    }
+
+    /// The two formats of a column whose commas can all mark thousands or decimals. None
+    /// for one that is not reported as a number.
+    pub(super) fn unclear_comma(&self) -> Option<UnclearComma<'_>> {
+        let (thousands, decimals) = self.numbers.unclear_comma()?;
+        let number = !self.leading_zero && thousands.misses.are_few(self.values);
+        number.then(|| UnclearComma {
+            thousands: thousands.format.setting(),
+            decimals: decimals.format.setting(),
+            places: &self.numbers.comma_places,
+        })
+    }
+
+    pub(super) fn mixed_percentages(&self) -> bool {
+        self.numbers.marked_percent && self.numbers.unmarked_number
     }
 
     /// Try every way that is left on the next value, which is at `place`.
@@ -451,6 +577,7 @@ impl Readings {
             // A number that needs no format is read beside text that does.
             Stored::Number => {
                 let fits = reads(adapter, cell, &Type::Decimal, Format::Plain).is_some();
+                self.numbers.unmarked_number |= fits;
                 let whole = reads(adapter, cell, &Type::Int64, Format::Plain).is_some();
                 self.numbers.formats.retain_mut(|way| {
                     way.whole &= !fits || whole;

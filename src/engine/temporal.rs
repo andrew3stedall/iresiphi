@@ -6,12 +6,11 @@ use super::{
     LINE_CHUNK, check,
     key_links::KeyLinks,
     matched::MatchLists,
-    qualify::{TemporalKey, qualified, ranges_qualified, temporal_key},
+    qualify::{TemporalKey, qualified, ranges_qualified, temporal_key, temporal_value},
 };
 use crate::admission::MemoryReservation;
 use crate::columns::NOWHERE;
-use crate::held::HeldView;
-use crate::model::{Error, Relationship, Result, Validity, ValueRef};
+use crate::model::{Error, Result, Validity, ValueRef};
 use std::sync::atomic::AtomicBool;
 
 pub(super) const MIN_HISTORY: usize = 16;
@@ -90,12 +89,13 @@ impl Sweeping {
 /// exceeds it. None signals that the reservation was refused and the caller
 /// can release it and try the existing join.
 pub(super) fn sweep(
-    (rel, validity): (&Relationship, &Validity),
-    (left, right): (&HeldView<'_>, &HeldView<'_>),
+    sides: &super::pairs::Sides<'_>,
+    validity: &Validity,
     (firsts, links): (&[u32], &KeyLinks),
     budget: Budget<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Swept>> {
+    let (rel, left, right) = (sides.rel, sides.left, sides.right);
     let row_bytes = size_of::<Probe>() + MatchLists::RECORD_BYTES + size_of::<u32>();
     if budget
         .reservation
@@ -109,7 +109,7 @@ pub(super) fn sweep(
     let mut key_counts = vec![0; left.len()];
     let mut probes = Vec::with_capacity(left.len());
     let mut largest_probed = 0;
-    for (i, row) in left.iter().enumerate() {
+    for i in 0..left.len() {
         if i % LINE_CHUNK == 0 {
             check(cancel)?;
         }
@@ -119,11 +119,16 @@ pub(super) fn sweep(
         }
         let count = links.count(first) as usize;
         key_counts[i] = count as u32;
+        let value = |name: &str| sides.key_value(i, name);
+        let date = value(&validity.date.name);
+        if date == ValueRef::Null {
+            continue;
+        }
         if count >= MIN_HISTORY {
             // Each target belongs to one bucket, so its first position names it.
             probes.push(Probe {
                 bucket: first as usize,
-                date: temporal_key(row, &validity.date)?,
+                date: temporal_value(date, &validity.date.name)?,
                 row: i,
             });
             largest_probed = largest_probed.max(count);
@@ -131,7 +136,7 @@ pub(super) fn sweep(
             let mut hits = smallvec::SmallVec::<[u32; MIN_HISTORY]>::new();
             let mut position = first;
             while position != NOWHERE {
-                if qualified(rel, row, right.at(position as usize))? {
+                if qualified(rel, &value, right.at(position as usize))? {
                     hits.push(position);
                 }
                 position = links.next(position);
@@ -243,7 +248,11 @@ pub(super) fn sweep(
                     if i % LINE_CHUNK == 0 {
                         check(cancel)?;
                     }
-                    if ranges_qualified(rel, left.at(probe.row), right.at(position as usize))? {
+                    if ranges_qualified(
+                        rel,
+                        &|name| sides.key_value(probe.row, name),
+                        right.at(position as usize),
+                    )? {
                         filtered.push(position);
                     }
                 }

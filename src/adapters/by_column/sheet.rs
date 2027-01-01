@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Some whole rows of a sheet, as text. Zeros follow it.
 #[derive(Default)]
@@ -141,6 +141,23 @@ pub(super) struct Book {
     pub(super) texts: SharedTexts,
     pub(super) styles: Vec<Shows>,
     pub(super) system: DateSystem,
+    /// The bytes of the shared texts that the cells of fields have, each counted again for
+    /// every cell. The columns hold such a text once, but the rows of an output do not.
+    pub(super) referred: AtomicUsize,
+    /// How many of them there may be.
+    pub(super) most_referred: usize,
+}
+
+impl Book {
+    /// Count the texts at `spans`. Past the most, reading by record says what is wrong.
+    fn refer(&self, spans: &[Span]) -> Read<()> {
+        let bytes: usize = spans.iter().map(|span| span.len()).sum();
+        let before = self.referred.fetch_add(bytes, Ordering::Relaxed);
+        match before.saturating_add(bytes) <= self.most_referred {
+            true => Ok(()),
+            false => Err(GiveUp),
+        }
+    }
 }
 
 /// Reads rows of one sheet.
@@ -188,6 +205,7 @@ pub(super) struct Top {
     pub(super) before: Vec<u8>,
     pub(super) extent: Extent,
     pub(super) has_formulas: bool,
+    pub(super) headers: Vec<String>,
     /// Where the row after the one with the names starts.
     pub(super) next: usize,
 }
@@ -299,6 +317,7 @@ impl<'a> SheetReader<'a> {
             before: text[..start].to_vec(),
             extent: finder.extent,
             has_formulas: finder.has_formulas,
+            headers: names.into_keys().collect(),
             next: at,
         })
     }
@@ -706,6 +725,7 @@ impl CellTake<'_> {
                     let texts = &own.book.texts;
                     let span = |span: &Span| texts.span(index(own.file, *span)?).ok_or(GiveUp);
                     let spans = own.spans.iter().map(span).collect::<Read<Vec<Span>>>()?;
+                    own.book.refer(&spans)?;
                     self.texts(texts.at(&spans))?;
                 }
                 Kind::Number | Kind::Date | Kind::Duration => self.numbers(kind, own, settings)?,

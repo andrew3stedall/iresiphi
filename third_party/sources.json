@@ -14,6 +14,26 @@
     "checksum": "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3",
     "source": "https://github.com/google/flatbuffers/blob/7e163021e59cca4f8e1e35a7c828b5c6b7915953/LICENSE"
   },
+  "hayro-cmap": {
+    "version": "0.1.2",
+    "checksum": "06be914cba56425c59b792fcfbb8af6ffa1e9c75c8bdb0fbca56037459c182e3",
+    "source": "assets/LICENSE.txt"
+  },
+  "hayro-font": {
+    "version": "0.6.0",
+    "checksum": "7280853684e279fa21a972f6d7da39df7a4833a055c27fa5af95412b721a6c08",
+    "source": "assets/LICENSE_FOXIT"
+  },
+  "hayro-interpret": {
+    "version": "0.10.0",
+    "checksum": "dfbe7770c59913e595be4ac3b3b05b1330d3dd9a36506f79aa38f6d42bf87d5b",
+    "source": "assets/CGATS_LICENSE.txt"
+  },
+  "hayro-jpeg2000": {
+    "version": "0.6.0",
+    "checksum": "a290bb5f51468fc428edf8099674e85ce10fdf5257d9b3cc144a3b7eb94f1776",
+    "source": "assets/LICENSE.txt"
+  },
   "libmimalloc-sys": {
     "version": "0.1.49",
     "checksum": "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9",
@@ -23,6 +43,26 @@
     "version": "0.40.0",
     "checksum": "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215",
     "source": "sqlite3/sqlite3.c"
+  },
+  "napi": {
+    "version": "2.16.17",
+    "checksum": "55740c4ae1d8696773c78fdafd5d0e5fe9bc9f1b071c7ba493ba5c413a9184f3",
+    "source": "https://github.com/napi-rs/napi-rs/blob/f2178312d0e3e07beecc19836b91716a229107d3/LICENSE"
+  },
+  "napi-sys": {
+    "version": "2.4.0",
+    "checksum": "427802e8ec3a734331fec1035594a210ce1ff4dc5bc1950530920ab717964ea3",
+    "source": "https://github.com/napi-rs/napi-rs/blob/f1b8ab5e645e674df33c796ef75aa278cd1b4a31/LICENSE"
+  },
+  "objc2-core-foundation": {
+    "version": "0.3.2",
+    "checksum": "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536",
+    "source": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-ZLIB.txt"
+  },
+  "objc2-system-configuration": {
+    "version": "0.3.2",
+    "checksum": "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396",
+    "source": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-ZLIB.txt"
   },
   "ring": {
     "version": "0.17.14",

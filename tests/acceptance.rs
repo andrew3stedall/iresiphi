@@ -88,6 +88,7 @@ fn currency_safe_grouping_retains_owned_totals_and_filters_after_sum() {
         },
         filter: None,
         context: false,
+        per_line: false,
         hidden: false,
     }];
     out.filter = Some(Expr::Less {
@@ -132,6 +133,7 @@ fn summing_broadcast_rates_is_rejected_while_grouping_without_currency_is_allowe
         },
         filter: None,
         context: false,
+        per_line: false,
         hidden: false,
     }];
     assert!(!iresiphi::validate(&recipe).valid);

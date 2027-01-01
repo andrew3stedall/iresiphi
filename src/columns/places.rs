@@ -1,7 +1,8 @@
 //! Where each record of a table is in its source, worked out from its position.
 use super::Formulas;
 use crate::fingerprints::{DIGITS, Fingerprint};
-use crate::model::SourceReference;
+use crate::model::{FieldLocation, SourceReference, TextOrigin};
+use crate::names::names;
 use std::sync::{Arc, OnceLock};
 
 /// What the location of a record says: for each array on the way to it, the text before
@@ -81,6 +82,71 @@ impl Numbered {
     }
 }
 
+names! {
+    /// What the edges of a box on a page count, from the top left of its visible area.
+    pub(crate) enum PageUnits {
+        /// Hundredths of a point.
+        Points = "points",
+        /// Millionths of the width or height of the page.
+        Normalized = "normalized",
+    }
+}
+
+impl PageUnits {
+    /// How many decimal places an edge has.
+    const fn places(self) -> u32 {
+        match self {
+            Self::Points => 2,
+            Self::Normalized => 6,
+        }
+    }
+
+    /// How many of what an edge counts make a whole point, or a whole side of the page.
+    pub(crate) const fn in_one(self) -> i32 {
+        10_i32.pow(self.places())
+    }
+
+    /// What an edge counts as a number with all its decimal places.
+    pub(crate) fn text(self, count: i32) -> String {
+        let (one, places) = (self.in_one(), self.places() as usize);
+        format!("{}.{:0places$}", count / one, count % one)
+    }
+}
+
+/// Where on a page a record is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Region {
+    /// The number of the page, counted from 1.
+    pub(crate) page: u32,
+    /// Its left, top, right and bottom edges, none of which is before the page starts.
+    pub(crate) edges: [i32; 4],
+    pub(crate) units: PageUnits,
+}
+
+impl Region {
+    /// Of a field that is not read from a page, or that the page does not have.
+    pub(crate) const NOWHERE: Self = Self {
+        page: 0,
+        edges: [0; 4],
+        units: PageUnits::Points,
+    };
+
+    /// As evidence says it. All text is what the file itself has.
+    pub(crate) fn describe(&self) -> FieldLocation {
+        FieldLocation {
+            page: self.page,
+            bbox: [0, 1, 2, 3].map(|edge| self.edge_text(edge)),
+            origin: TextOrigin::Native,
+            confidence: None,
+        }
+    }
+
+    /// An edge as a number with all its decimal places.
+    pub(crate) fn edge_text(&self, edge: usize) -> String {
+        self.units.text(self.edges[edge])
+    }
+}
+
 /// The records that one thread read of one file.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FilePlaces {
@@ -96,11 +162,28 @@ pub(crate) struct FilePlaces {
     pub(crate) counts_elements: bool,
     /// How many of its elements the binding says are no records.
     pub(crate) left_out: usize,
+    /// Where each record is on its page, or each of its fields when they are apart. Empty when
+    /// that is not known or not kept.
+    pub(crate) regions: Vec<Region>,
+    /// The other places of the few fields that have several, in the order of the records.
+    pub(crate) others: Vec<OtherPlace>,
+}
+
+/// One more place of a field, whose value goes on there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OtherPlace {
+    /// The position of the record, and of the field in it.
+    pub(crate) row: u32,
+    pub(crate) field: u32,
+    pub(crate) region: Region,
 }
 
 impl FilePlaces {
     pub(super) fn held_bytes(&self) -> usize {
-        self.nest.held_bytes() + self.numbered.held_bytes()
+        self.nest.held_bytes()
+            + self.numbered.held_bytes()
+            + size_of_val(&*self.regions)
+            + size_of_val(&*self.others)
     }
 }
 
@@ -174,6 +257,10 @@ pub(crate) struct Places {
     numbered: Numbered,
     /// How many elements of each file of the source are no records.
     left_out: Vec<usize>,
+    /// Where each record is on its page, or each of its fields, when that is kept.
+    regions: Vec<Region>,
+    /// The other places of the fields that have several.
+    others: Vec<OtherPlace>,
     rows: usize,
 }
 
@@ -195,6 +282,9 @@ impl Places {
         };
         let mut numbered = Numbered::default();
         let mut left_out = vec![0; files.len()];
+        let all = || parts.iter().flatten().map(|part| part.regions.len());
+        let mut regions = Vec::with_capacity(all().sum());
+        let mut others = Vec::new();
         let mut rows = 0;
         // The elements of the file that the parts before this one read.
         let (mut current, mut elements) = (None, 0u64);
@@ -223,6 +313,11 @@ impl Places {
                 numbered.push(rows + *start as usize, first + number);
             });
             left_out[part.file] += part.left_out;
+            regions.extend_from_slice(&part.regions);
+            others.extend(part.others.iter().map(|other| OtherPlace {
+                row: rows as u32 + other.row,
+                ..*other
+            }));
             rows += part.rows;
             elements += u64::from(part.elements);
         }
@@ -233,8 +328,25 @@ impl Places {
             nest,
             numbered,
             left_out,
+            regions,
+            others,
             rows,
         }
+    }
+
+    /// Where record `index` is on its page: one place for all of its fields, or one for each.
+    pub(super) fn regions(&self, index: usize) -> &[Region] {
+        // Every record has equally many.
+        let each = self.regions.len() / self.rows.max(1);
+        &self.regions[index * each..][..each]
+    }
+
+    /// The other places of the fields of record `index`, each with the position of its field.
+    pub(super) fn others(&self, index: usize) -> impl Iterator<Item = (usize, &Region)> {
+        let from = (self.others).partition_point(|other| (other.row as usize) < index);
+        let own = self.others[from..].iter();
+        let own = own.take_while(move |other| other.row as usize == index);
+        own.map(|other| (other.field as usize, &other.region))
     }
 
     pub(crate) fn rows(&self) -> usize {
@@ -340,7 +452,11 @@ impl Places {
         let formulas: usize = formulas.map(|formulas| formulas.held_bytes()).sum();
         let files = self.files.iter();
         let files = files.map(|(_, file)| size_of_val(file) + file.start.location.len());
-        self.nest.held_bytes() + self.numbered.held_bytes() + formulas + files.sum::<usize>()
+        let own = self.nest.held_bytes() + self.numbered.held_bytes();
+        own + size_of_val(&*self.regions)
+            + size_of_val(&*self.others)
+            + formulas
+            + files.sum::<usize>()
     }
 }
 

@@ -730,6 +730,13 @@ pub(super) fn expression_depth(e: &Expr, r: &Recipe) -> Result<()> {
 /// A fault for each expression of `r` that is too deep to check.
 pub(super) fn too_deep(r: &Recipe) -> Vec<Error> {
     let mut roots: Vec<(String, &Expr)> = Vec::new();
+    for rel in &r.relationships {
+        let calculations = rel
+            .matching_inputs()
+            .chain(&rel.to_keys)
+            .filter_map(|key| key.calculation.as_ref());
+        roots.extend(calculations.map(|e| (format!("relationship:{}", rel.id), e)));
+    }
     for f in &r.features {
         roots.push((format!("feature:{}", f.id), &f.expr));
     }

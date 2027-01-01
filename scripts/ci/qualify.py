@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-ABIS = ("cp312-cp312", "cp313-cp313")
+ABIS = ("cp312-cp312", "cp313-cp313", "cp314-cp314", "cp315-cp315")
 
 # The installed-wheel tests behind each source in docs/support.md, by name, and the one
 # reason for which they may be skipped. Every test of a supported source must pass on
@@ -25,6 +25,7 @@ ADAPTERS = (
     ("JSON, NDJSON, CSV", "supported", "python_files.Files.test_each_file_type*", None),
     ("XLSX", "supported", "python_files.Files.test_an_xlsx_sheet*", None),
     ("SQLite", "supported", "python_sqlite.*", None),
+    ("Words of a PDF", "experimental", "python_pdf.*", None),
     ("Parquet, Arrow IPC, arrow_table", "experimental",
      "python_files.Files.test_columnar_sources_produce_the_csv_result",
      "columnar dataframe coverage requires PyArrow"),
@@ -74,8 +75,8 @@ def artifacts(evidence):
         if recorded.get(path.name) != digest:
             sys.exit(f"{path.name}: SHA-256 {digest} does not match SHA256SUMS")
         rows.append((path.name, digest, path.stat().st_size))
-    expected = {f"iresiphi-0.1.0-{abi}-manylinux_2_28_x86_64.whl" for abi in ABIS}
-    expected.add("iresiphi-0.1.0.tar.gz")
+    expected = {f"iresiphi-0.1.1-{abi}-manylinux_2_28_x86_64.whl" for abi in ABIS}
+    expected.add("iresiphi-0.1.1.tar.gz")
     if recorded.keys() != expected or {name for name, _, _ in rows} != expected:
         sys.exit("missing or unexpected artifact")
     return rows

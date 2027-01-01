@@ -24,6 +24,9 @@ pub struct TableContents {
     /// a pointer from an element of the one before. Without any, the document is the record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arrays: Option<Vec<String>>,
+    /// Where the tables of PDF files are that have these columns. Only the first 1,000.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drawn: Vec<DrawnTable>,
     pub rows: usize,
     /// Rows that the binding says are not records. They are not counted in `rows`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,6 +35,20 @@ pub struct TableContents {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyContents>,
     pub notes: Vec<Note>,
+}
+
+/// A table that is drawn on a page.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DrawnTable {
+    /// The numbers of its file, of its page in that, and of the table on the page, from 1.
+    pub file: usize,
+    pub page: usize,
+    pub table: usize,
+    /// How many it has, also of those with its headings.
+    pub rows: usize,
+    pub columns: usize,
+    /// Its left, top, right and bottom edges, in the units of the binding.
+    pub bbox: [String; 4],
 }
 
 /// What one column holds.
@@ -44,7 +61,7 @@ pub struct ColumnContents {
     /// A type that reads most values, when only text reads all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nearly: Option<Nearly>,
-    /// How many values are stored each way. Every value of a CSV file is text.
+    /// How many values are stored each way. Every value of a CSV or PDF file is text.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub stored: BTreeMap<Stored, usize>,
     /// Rows where the column holds nothing.
@@ -69,7 +86,7 @@ pub struct KeyContents {
     pub places: Vec<String>,
 }
 
-/// Something about a table that a run would refuse, or might take for a record.
+/// Something about a table that a run would refuse or might misread.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Note {
     pub code: &'static str,
@@ -84,6 +101,15 @@ pub struct Note {
 const COLUMNS: usize = 10_000;
 const SAMPLES: usize = 3;
 const SAMPLE_CHARACTERS: usize = 80;
+
+/// The start of a text, as an example of what is there.
+pub(super) fn sample(text: &str) -> String {
+    let mut sample: String = text.chars().take(SAMPLE_CHARACTERS).collect();
+    if sample.len() < text.len() {
+        sample.push('…');
+    }
+    sample
+}
 
 struct Column {
     name: String,
@@ -220,7 +246,7 @@ impl Table {
                 self.index.insert(name.to_owned(), at);
                 self.columns.push(Column {
                     name: name.to_owned(),
-                    readings: Readings::new(self.adapter, declared),
+                    readings: Readings::new(self.adapter, declared, name),
                     distinct: Distinct::default(),
                     samples: Vec::new(),
                     last_file: 0,
@@ -257,10 +283,7 @@ impl Table {
             let hash = self.hasher.hash_one((cell.stored, cell.text));
             column.distinct.add(hash);
             if self.samples && column.samples.len() < SAMPLES {
-                let mut sample: String = cell.text.chars().take(SAMPLE_CHARACTERS).collect();
-                if sample.len() < cell.text.len() {
-                    sample.push('…');
-                }
+                let sample = sample(cell.text);
                 if !column.samples.contains(&sample) {
                     column.samples.push(sample);
                 }
@@ -320,7 +343,8 @@ impl Table {
         self.found.rows - column.readings.values().min(self.found.rows)
     }
 
-    /// Note the rows that may be totals, and the columns that are not in each of `files`.
+    /// Note the rows that may be totals, the columns whose commas have two meanings, and
+    /// the columns that are not in each of `files`.
     fn add_notes(&mut self, files: usize) {
         let mut notes = Vec::new();
         for ((at, word), totals) in &self.totals {
@@ -369,6 +393,30 @@ impl Table {
                 });
             }
         }
+        for column in &self.columns {
+            if column.readings.mixed_percentages() {
+                notes.push(Note {
+                    code: "MIXED_PERCENTAGES",
+                    message: format!("{} contains numbers with and without a percent sign", column.name),
+                    remediation: "Check that numbers without the sign already represent fractions. With number_format {\"percent\":\"fraction\"}, 12.5% reads as 0.125 and 0.05 stays 0.05.".into(),
+                    places: Vec::new(),
+                });
+            }
+            if let Some(comma) = column.readings.unclear_comma() {
+                notes.push(Note {
+                    code: "AMBIGUOUS_NUMBER",
+                    message: format!(
+                        "a comma in {} can mark thousands or decimals, and the two readings differ by a factor of 1000",
+                        column.name
+                    ),
+                    remediation: format!(
+                        "Ask whoever sent the file which is right, and say so in the binding for the field that reads this column: its number_format is {} for thousands or {} for decimals.",
+                        comma.thousands, comma.decimals
+                    ),
+                    places: comma.places.to_vec(),
+                });
+            }
+        }
         // A pointer that is missing from a JSON file is a missing value, as it is from a
         // record.
         if !self.adapter.reads_json() {
@@ -396,7 +444,7 @@ pub(super) fn finish(mut tables: Vec<Table>, files: usize) -> Result<Vec<TableCo
         let columns = table.columns.iter().map(|column| {
             let (reads_as, nearly) = column.readings.finish();
             let stored = match table.adapter {
-                Adapter::Csv => BTreeMap::new(),
+                Adapter::Csv | Adapter::Pdf => BTreeMap::new(),
                 _ => column.readings.stored().clone(),
             };
             ColumnContents {

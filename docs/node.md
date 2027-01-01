@@ -130,7 +130,7 @@ for (const row of result.rows('review')) console.log(row.id, row.variance, row._
 ```
 
 `rsp.json`, `rsp.ndjson`, `rsp.xlsx(path, {sheet})` or `rsp.xlsx(path, {range})`, and `rsp.sqlite(path, {table})` name
-the other supported file types. Experimental bindings `rsp.parquet(path)`,
+the other supported file types. Experimental bindings `rsp.pdf(path, {mode, ocr: 'never'})`, `rsp.parquet(path)`,
 `rsp.arrow(path)`, `rsp.postgres(address, {database, user, table, schema?})` and
 `rsp.snowflake(config, {profile, database, table, schema?})` are also exported; see the [support matrix](support.md#sources) for their limits. `recipe.save(path)` writes a new `.iresiphi` file, indented one field or
 item to a line so that Git shows an edit where it was made, and `rsp.load(path)` opens one, in
@@ -190,6 +190,18 @@ have been rounded from a fraction, and a Number loses trailing zeros. Use bigint
 from the original digits for whole numbers. Only original Buffer or Uint8Array
 bytes preserve the token. Converting an already rounded Number cannot recover it.
 
+### Several runs at once
+
+A run holds one thread of Node's shared pool until it ends, and the pool has four by default.
+File reads, DNS lookups and some cryptography use the same threads, so four runs at once hold
+them up, and a queued run that is aborted waits for a free thread before it rejects. Limit how
+many runs go at once to fewer than the pool has threads. To allow more, set
+`UV_THREADPOOL_SIZE` in the environment before Node starts, for example
+`UV_THREADPOOL_SIZE=8 node review.js`. Each run also uses up to six threads of its own.
+
+A fault inside the library, such as a decoder that fails on a badly damaged file, rejects or
+throws an `IresiphiError` with the code `INTERNAL_ERROR`. It does not end the process.
+
 ### Reading a run
 
 Preparing inputs is synchronous. The worker materializes the result in native
@@ -199,7 +211,10 @@ the requested rows synchronously. The default and maximum size for `batch`,
 A larger request fails even at the end of the table. Iterators advance
 independently and stop with `HANDLE_CLOSED` after close.
 
-Manifest, diagnostics and evidence getters copy the entire requested record or
+`result.close()` releases the rows at once. A result that nothing refers to is released
+when JavaScript next collects garbage, which can be later than you want for large results.
+
+`manifest`, `diagnostics` and `evidence()` copy the entire requested record or
 list synchronously. Prefer a destination for large results. `readBundle` reads
 the whole bundle and converts all its rows on return.
 

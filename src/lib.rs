@@ -25,6 +25,7 @@ mod json_string;
 pub mod model;
 mod names;
 mod parallel;
+mod real_path;
 mod recipe_fault;
 pub mod record;
 mod results;
@@ -45,7 +46,7 @@ pub mod sink;
 pub mod sink;
 
 pub mod adapters;
-pub use adapters::{Contents, inspect, inspect_with_cancel};
+pub use adapters::{Contents, inspect, inspect_with_cancel, inspect_with_layout};
 pub mod placement;
 
 #[cfg(feature = "python")]

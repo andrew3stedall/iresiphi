@@ -6,8 +6,8 @@ use super::super::super::{
     check_cancel, err,
     formats::Formats,
     leave_out::NotRecords,
-    schemas::missing_column,
-    xlsx::{column_label, xlsx_reader_error},
+    schemas::{missing_column, unread_headers},
+    xlsx::{SheetTexts, cell_address, column_label, range_address, xlsx_reader_error},
     xlsx_package::xlsx_preflight,
     xlsx_place::Place,
     xlsx_settings::XlsxSettings,
@@ -19,7 +19,7 @@ use super::super::{Checked, GiveUp, Read, Workbook};
 use crate::columns::{DateSystem, FormulaTexts, Formulas, Part, SheetColumn};
 use crate::model::*;
 use crate::placement::column;
-use calamine::{Cell, Data, Range, Reader, Xlsx};
+use calamine::{Cell, Data, Dimensions, Range, Xlsx};
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -121,6 +121,9 @@ struct Sheet<'a> {
     rows: std::ops::RangeInclusive<u32>,
     /// The column that each field reads.
     columns: Vec<u32>,
+    /// First included record and field that would read a covered merged cell.
+    covered: Option<(u32, usize, Dimensions)>,
+    sheet_name: String,
 }
 
 impl<'a> Sheet<'a> {
@@ -144,13 +147,13 @@ impl<'a> Sheet<'a> {
             false => DateSystem::From1900,
         };
         check_cancel(cancel)?;
-        let cells = book.worksheet_range(&place.sheet);
-        let cells = cells.map_err(xlsx_reader_error)?;
+        let mut texts = SheetTexts::new(&policy.limits, cancel);
+        let cells = texts.cells(&mut book, &place.sheet)?;
         check_cancel(cancel)?;
         let formulas = package
             .has_formulas
-            .then(|| book.worksheet_formula(&place.sheet));
-        let formulas = formulas.transpose().map_err(xlsx_reader_error)?;
+            .then(|| texts.formulas(&mut book, &place.sheet));
+        let formulas = formulas.transpose()?;
         let (Some((_, end_column)), Some(end_row)) = (cells.end(), place.end_row(&cells)) else {
             return Err(err("INVALID_PROJECTION", "worksheet has no header"));
         };
@@ -168,7 +171,15 @@ impl<'a> Sheet<'a> {
             quantization: serde_json::json!(settings.quantization.get(name)),
         });
         workbook.columns = of_fields.collect();
-        Ok(Self {
+        workbook.unread_columns = unread_headers(
+            Adapter::Xlsx,
+            source,
+            names.keys().map(String::as_str),
+            settings.leave_out.columns(),
+        )
+        .into_iter()
+        .collect();
+        let mut sheet = Self {
             cells,
             formulas,
             recalculates: package.full_calc_on_load,
@@ -176,7 +187,65 @@ impl<'a> Sheet<'a> {
             left_out,
             rows: place.header_row.saturating_add(1)..=end_row,
             columns,
-        })
+            covered: None,
+            sheet_name: place.sheet,
+        };
+        if package.has_merges {
+            let merges = book
+                .merge_cells_by_sheet_name(&sheet.sheet_name)
+                .map_err(xlsx_reader_error)?;
+            sheet.find_covered(&merges, cancel)?;
+        }
+        Ok(sheet)
+    }
+
+    fn find_covered(&mut self, merges: &[Dimensions], cancel: &AtomicBool) -> Result<()> {
+        for &merge in merges {
+            check_cancel(cancel)?;
+            let (top, left) = merge.start;
+            let (bottom, right) = merge.end;
+            let fields = || {
+                self.columns
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(move |&(_, column)| (left..=right).contains(&column))
+            };
+            let Some((field, column)) = fields().next() else {
+                continue;
+            };
+            let mut start = top.max(*self.rows.start());
+            // The top-left cell owns the value. Other cells in the merge are covered.
+            let top_field = if start == top && column == left {
+                match fields().find(|&(_, column)| column != left) {
+                    Some((other, _)) => other,
+                    None => {
+                        start = start.saturating_add(1);
+                        field
+                    }
+                }
+            } else {
+                field
+            };
+            let end = bottom.min(*self.rows.end());
+            let end = self.covered.as_ref().map_or(end, |&(row, ..)| end.min(row));
+            for row in start..=end {
+                check_cancel(cancel)?;
+                if self.is_left_out(row) {
+                    continue;
+                }
+                let field = if row == top { top_field } else { field };
+                if self
+                    .covered
+                    .as_ref()
+                    .is_none_or(|&(r, f, _)| (row, field) < (r, f))
+                {
+                    self.covered = Some((row, field, merge));
+                }
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// What the field `name` reads in a row: the cell of its column, whose text may have up to
@@ -190,6 +259,22 @@ impl<'a> Sheet<'a> {
         longest: usize,
     ) -> Result<(&Data, Option<Cell<String>>)> {
         let place = (row, self.columns[field]);
+        if let Some((r, f, merge)) = &self.covered
+            && (row, field) == (*r, *f)
+        {
+            return Err(err(
+                "XLSX_MERGED_CELL",
+                format!(
+                    "field {name}: {}!{} is covered by merged range {}",
+                    self.sheet_name,
+                    cell_address(place),
+                    range_address(merge)
+                ),
+            )
+            .with_remediation(
+                "Unmerge the range and enter the intended value in each record's cell.",
+            ));
+        }
         let cell = self.cells.get_value(place).unwrap_or(&Data::Empty);
         let formula = self.formula(place);
         if formula.is_some() && *cell == Data::Empty {
