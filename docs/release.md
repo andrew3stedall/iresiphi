@@ -150,3 +150,41 @@ credential first.
 For the npm preview, run `scripts/ci/local.sh node npm`. The npm job stages the
 release addon and the declared files only. Keep the private flag until the
 separate npm freeze. Never publish the development addon.
+
+## Linux x64 npm preview
+
+Wait for the Python release and the developer's confirmation of the npm
+organisation, name, two-factor authentication and publish rights. If the name
+is unavailable, stop. The npm version has its own freeze. Remove `private`
+from the Node manifest only in that release commit. Keep it for dry runs.
+
+Run from the frozen checkout with `SHA` set to its full commit. Use a private
+directory outside the checkout for `WORK`, and the reviewed data folder for
+`DATA`. Install the published wheel on a supported host, then capture the
+comparison once. Record its digest and the Python version and wheel hash
+alongside the npm commit, tool versions, build image digest, binary size,
+imports, archive hash and integrity from the job log and `npm/pack.json`.
+
+```bash
+set -eu
+umask 077
+scripts/ci/local.sh --ref "$SHA" audit node npm
+python3.12 -m venv "$WORK/py"
+"$WORK/py/bin/pip" install --only-binary=:all: --no-deps iresiphi==0.1.0
+"$WORK/py/bin/python" scripts/release/node-baseline.py "$DATA" "$WORK/baseline.json"
+```
+
+Set `ARCHIVE` to the single tarball in `ci-artifacts/local/$SHA/npm`.
+Take `SHA256` and `BASELINE_SHA256` from the saved record. Keep the baseline
+private. During rehearsal use the offline candidate wheels instead and add
+`--dry-run` to the comparison command.
+
+```bash
+python3 scripts/release/qualify-node.py "$ARCHIVE" "$SHA256" "$DATA" "$WORK/baseline.json" "$BASELINE_SHA256"
+```
+
+The two offline glibc 2.28 containers have only the consumer files, cached
+dependencies, archive, Node distribution and read-only comparison inputs.
+They run the external suite, strict TypeScript checks, compiled examples,
+monthly recovery and saved workflow comparisons. Stop on any discrepancy.
+Changing any input requires a fresh check. No CI provenance is claimed.
