@@ -188,3 +188,20 @@ dependencies, archive, Node distribution and read-only comparison inputs.
 They run the external suite, strict TypeScript checks, compiled examples,
 monthly recovery and saved workflow comparisons. Stop on any discrepancy.
 Changing any input requires a fresh check. No CI provenance is claimed.
+
+### Publish the npm preview
+
+Only the developer publishes. Check the exact filename and SHA-256 against
+the saved npm record and keep the original `pack.json`. Run these commands
+with a supported Node version, after approval and the two consumer checks.
+
+```bash
+set -eu
+printf '%s  %s\n' "$SHA256" "$ARCHIVE" | sha256sum -c -
+npm publish "$ARCHIVE" --access public --tag next
+node scripts/release/check-npm.cjs "$(dirname "$ARCHIVE")/pack.json"
+```
+
+Save the registry integrity, tag output and fresh-install verdict. Leave
+`latest` alone. If npm assigns it automatically, record what happened.
+Stop on a discrepancy and investigate before announcing the preview.
