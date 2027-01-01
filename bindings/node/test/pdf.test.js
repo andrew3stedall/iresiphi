@@ -36,6 +36,19 @@ test('the helper writes the binding of a PDF', () => {
   assert.equal(rsp.pdf('a.pdf', {mode: 'words', ocr: 'never'}).path, path.resolve('a.pdf'));
 });
 
+test('inspect shows the fixed extraction area and the word boxes', async () => {
+  const binding = rsp.pdf(file, {
+    mode: 'document', ocr: 'never', labels: {address: {area: [0, 0, 612, 792]}},
+  });
+  const {layout} = await rsp.inspect(binding, {layout: true});
+  assert.equal(layout.units, 'points');
+  const boxes = layout.pages[0].boxes;
+  assert.ok(boxes.some(box => box.kind === 'search' && box.name === 'address'));
+  assert.ok(boxes.some(box => box.kind === 'value' && box.name === 'address'));
+  assert.ok(boxes.some(box => box.kind === 'word'));
+  assert.ok(boxes.every(box => !('text' in box)));
+});
+
 test('the words of a PDF are those that Rust and Python read', async t => {
   const recipe = new rsp.Recipe(golden.canonical_json);
   t.after(() => recipe.close());
@@ -289,4 +302,33 @@ test('a limit can be set', async t => {
     const result = await run(t, words(), {limits: {[limit]: 100_000}});
     assert.equal(result.manifest.limits[limit], 100_000n);
   }
+});
+
+test('relative bounds and table column layout geometry work in Node', async () => {
+  const file = path.join(fixtures, 'pdf_documents.pdf');
+  const relative = rsp.pdf(file, {
+    mode: 'document',
+    ocr: 'never',
+    labels: {
+      Buyer: {below: ['Bill to'], above: 'Total due', rightOf: 'From', leftOf: 'Invoice number'},
+    },
+  });
+  assert.deepEqual(relative.settings.labels.Buyer, {
+    below: ['Bill to'],
+    above: 'Total due',
+    right_of: 'From',
+    left_of: 'Invoice number',
+  });
+
+  const table = rsp.pdf(path.join(fixtures, 'pdf_tables.pdf'), {
+    mode: 'table',
+    ocr: 'never',
+    headerRows: 2,
+  });
+  const found = await rsp.inspect(table, {layout: true, policy: {diagnostic_values: true}});
+  const boxes = found.layout.pages[0].boxes;
+  const cols = boxes.filter(b => b.kind === 'column');
+  assert.ok(cols.length >= 3);
+  assert.equal(cols[0].column, 1n);
+  assert.ok(boxes.some(b => b.kind === 'cell' && b.row != null && b.text));
 });

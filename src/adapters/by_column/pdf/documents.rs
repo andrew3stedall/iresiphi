@@ -2,20 +2,21 @@
 //! them, and `values.rs` reads what stands beside them. A label can be on several pages. Then all
 //! have to say the same, unless the binding says which one counts.
 use super::super::super::budgets::limit;
-use super::super::super::label_settings::{DocumentSettings, Taken};
+use super::super::super::label_settings::{DocumentSettings, RelativeBounds, Said, Taken};
 use super::super::super::pdf_settings::{DocumentFields, PdfColumn, Sought};
 use super::super::super::{LabelRead, LabelsRead, check_cancel};
 use super::super::Checked;
 use super::super::one_by_one::{After, OneByOne, Wrong};
 use super::super::takes::Take;
-use super::area::Area;
+use super::area::{Area, contains_center};
 use super::document::Seen;
 use super::frame::{Frame, from_ticks};
 use super::grid::Work;
 use super::headings::{Box4, lines};
 use super::invalid;
-use super::labels::{Texts, find};
-use super::values::Reader;
+use super::labels::{Texts, find, find_landmark, union};
+use super::values::{Got, Reader};
+use crate::adapters::contents_pages::{BoxKind, LayoutPage};
 use crate::columns::{Form, PageUnits, Region};
 use crate::model::*;
 use hayro_interpret::kurbo::Rect;
@@ -39,6 +40,7 @@ pub(super) struct Reads<'a> {
 /// A label on a page with what was read of it.
 struct Read {
     is_set_off: bool,
+    anchors: Vec<Region>,
     value: std::result::Result<Option<(String, Vec<Region>)>, &'static str>,
     searched: Region,
     is_above_text: bool,
@@ -48,7 +50,12 @@ struct Read {
 /// What a page has of each label, in the order of the page.
 pub(super) struct OnPage(Vec<Vec<Read>>);
 
-fn region(page: usize, frame: &Frame, [x0, y0, x1, y1]: Box4, units: PageUnits) -> Region {
+pub(super) fn region(
+    page: usize,
+    frame: &Frame,
+    [x0, y0, x1, y1]: Box4,
+    units: PageUnits,
+) -> Region {
     let bounds = Rect::new(
         from_ticks(x0),
         from_ticks(y0),
@@ -86,6 +93,7 @@ fn of_page(
         frame: &seen.frame,
         units,
         longest: limits.field_bytes,
+        count_more: true,
         work: &mut work,
     };
     let mut all = Vec::with_capacity(sought.len());
@@ -93,28 +101,174 @@ fn of_page(
     let mut held = 0;
     for (sought, labels) in sought.iter().zip(labels) {
         let mut own = Vec::with_capacity(labels.len());
+        let place = |bounds| region(page, &seen.frame, bounds, units);
+        if let Said::Relative(bounds) = &sought.rule.said {
+            if let Some(read) = read_relative(
+                seen,
+                &area,
+                &texts,
+                sought,
+                bounds,
+                units,
+                limits,
+                reader.work,
+                place,
+            )? {
+                held += read.text_bytes();
+                limit(held <= limits.retained_bytes, "retained bytes")?;
+                own.push(read);
+            }
+            all.push(own);
+            continue;
+        }
         for label in labels {
             let got = reader.read(&label, sought)?;
-            let place = |bounds| region(page, &seen.frame, bounds, units);
-            let value = got.value.map(|value| {
-                value.map(|value| {
-                    held += value.text.len();
-                    let places = value.places.into_iter().map(place);
-                    (value.text, places.collect())
-                })
-            });
+            let read = Read::new(got, vec![place(label.bounds)], label.is_set_off, place);
+            held += read.text_bytes();
             limit(held <= limits.retained_bytes, "retained bytes")?;
-            own.push(Read {
-                is_set_off: label.is_set_off,
-                value,
-                searched: place(got.searched),
-                is_above_text: got.is_above_text,
-                more_lines: got.more_lines,
-            });
+            own.push(read);
         }
         all.push(own);
     }
     Ok(OnPage(all))
+}
+
+/// Resolve a dynamic search region bounded by text landmarks on one page.
+#[allow(clippy::too_many_arguments)]
+fn read_relative(
+    seen: &Seen,
+    area: &Area,
+    texts: &Texts<'_>,
+    sought: &Sought,
+    bounds: &RelativeBounds,
+    units: PageUnits,
+    limits: &Limits,
+    work: &mut Work<'_>,
+    place: impl Fn(Box4) -> Region,
+) -> Result<Option<Read>> {
+    let mut resolve =
+        |choices: &Option<Vec<String>>| -> Result<Option<std::result::Result<Box4, &'static str>>> {
+            let Some(choices) = choices else {
+                return Ok(None);
+            };
+            let matches = find_landmark(texts, choices, work)?;
+            match matches.as_slice() {
+                [] => Ok(Some(Err(""))),
+                [only] => Ok(Some(Ok(*only))),
+                _ => Ok(Some(Err(
+                    "a boundary text appears more than once on this page",
+                ))),
+            }
+        };
+    let below = resolve(&bounds.below)?;
+    let above = resolve(&bounds.above)?;
+    let right_of = resolve(&bounds.right_of)?;
+    let left_of = resolve(&bounds.left_of)?;
+    let all = [&below, &above, &right_of, &left_of];
+    // If any specified landmark is absent from this page, this page does not hold the region.
+    if all.iter().any(|side| matches!(side, Some(Err("")))) {
+        return Ok(None);
+    }
+    let anchors: Vec<Box4> = all
+        .iter()
+        .filter_map(|side| match side {
+            Some(Ok(box4)) => Some(*box4),
+            _ => None,
+        })
+        .collect();
+    let anchor_regions: Vec<Region> = anchors.iter().copied().map(&place).collect();
+    if let Some(why) = all.iter().find_map(|side| match side {
+        Some(Err(why)) if !why.is_empty() => Some(*why),
+        _ => None,
+    }) {
+        let searched = anchors.into_iter().reduce(union).unwrap_or_default();
+        return Ok(Some(Read {
+            is_set_off: true,
+            anchors: anchor_regions,
+            value: Err(why),
+            searched: place(searched),
+            is_above_text: false,
+            more_lines: 0,
+        }));
+    }
+    let [width, height] = seen.frame.sides();
+    let edge = |side: Option<std::result::Result<Box4, &'static str>>| {
+        side.and_then(std::result::Result::ok)
+    };
+    let x0 = edge(right_of).map_or(0, |b| b[2]);
+    let y0 = edge(below).map_or(0, |b| b[3]);
+    let x1 = edge(left_of).map_or(width, |b| b[0]);
+    let y1 = edge(above).map_or(height, |b| b[1]);
+    if x0 >= x1 || y0 >= y1 {
+        let searched = anchors.into_iter().reduce(union).unwrap_or_default();
+        return Ok(Some(Read {
+            is_set_off: true,
+            anchors: anchor_regions,
+            value: Err("the boundary texts do not enclose an area"),
+            searched: place(searched),
+            is_above_text: false,
+            more_lines: 0,
+        }));
+    }
+    let rect = [x0, y0, x1, y1];
+    work.add(1 + seen.words.len())?;
+    let selected = lines(&seen.words, |word| {
+        area.has(word) && contains_center(rect, word)
+    });
+    let region_texts = Texts::new(selected, &seen.words);
+    let reader = Reader {
+        texts: &region_texts,
+        known: &Default::default(),
+        frame: &seen.frame,
+        units,
+        longest: limits.field_bytes,
+        count_more: true,
+        work,
+    };
+    let got = reader.read_area(rect, sought)?;
+    Ok(Some(Read::new(got, anchor_regions, true, place)))
+}
+
+impl Read {
+    fn new(
+        got: Got,
+        anchors: Vec<Region>,
+        is_set_off: bool,
+        place: impl Fn(Box4) -> Region,
+    ) -> Self {
+        let value = got.value.map(|value| {
+            value.map(|value| (value.text, value.places.into_iter().map(&place).collect()))
+        });
+        Self {
+            anchors,
+            is_set_off,
+            value,
+            searched: place(got.searched),
+            is_above_text: got.is_above_text,
+            more_lines: got.more_lines,
+        }
+    }
+
+    fn text_bytes(&self) -> usize {
+        self.value
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map_or(0, |(text, _)| text.len())
+    }
+
+    fn show(&self, name: &str, layout: &mut LayoutPage) -> Result<()> {
+        for anchor in &self.anchors {
+            layout.add(BoxKind::Label, *anchor, Some(name), None)?;
+        }
+        layout.add(BoxKind::Search, self.searched, Some(name), None)?;
+        if let Ok(Some((_, places))) = &self.value {
+            for place in places {
+                layout.add(BoxKind::Value, *place, Some(name), None)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a document has of one label so far, of the places where it is equally clear.
@@ -136,7 +290,6 @@ struct Kept {
 impl Kept {
     fn add(&mut self, page: u32, read: Read, taken: Taken) {
         self.found += 1;
-        self.more_lines += read.more_lines;
         let (text, places) = match read.value {
             Ok(Some(value)) => value,
             Ok(None) => {
@@ -156,17 +309,24 @@ impl Kept {
             }
         };
         if taken == Taken::Last {
+            self.more_lines = read.more_lines;
             self.unclear = None;
             self.value = Some((page, text, places));
             return;
         }
         match &mut self.value {
-            None => self.value = Some((page, text, places)),
+            None => {
+                self.more_lines = read.more_lines;
+                self.value = Some((page, text, places));
+            }
             Some((_, own, _)) if *own != text => {
                 self.other.get_or_insert(page);
             }
             // Every place that says it is evidence of it.
-            Some((_, _, all)) if taken == Taken::Only => all.extend(places),
+            Some((_, _, all)) if taken == Taken::Only => {
+                self.more_lines += read.more_lines;
+                all.extend(places);
+            }
             Some(_) => {}
         }
     }
@@ -307,16 +467,31 @@ impl Reads<'_> {
         labels.map(|_| OfLabel::default()).collect()
     }
 
+    /// Keep showing anchored geometry even after an inspection has found an invalid document.
+    pub(super) fn show_labels(&self, found: &OnPage, layout: &mut LayoutPage) -> Result<()> {
+        for (reads, sought) in found.0.iter().zip(&self.fields.labels) {
+            for read in reads {
+                read.show(&sought.name, layout)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Add what a page at a position has, and give the document that ends before it.
     pub(super) fn page(
         &self,
-        page: usize,
-        OnPage(found): OnPage,
+        (page, seen): (usize, &Seen),
+        found: OnPage,
         going: &mut Going,
+        (limits, cancel): (&Limits, &AtomicBool),
+        mut layout: Option<&mut LayoutPage>,
     ) -> Result<Option<Document>> {
+        if let Some(layout) = layout.as_deref_mut() {
+            self.show_labels(&found, layout)?;
+        }
         let number = page as u32 + 1;
         let mut own = self.empty();
-        for ((own, reads), label) in own.iter_mut().zip(found).zip(&self.fields.labels) {
+        for ((own, reads), label) in own.iter_mut().zip(found.0).zip(&self.fields.labels) {
             for read in reads {
                 let kept = match read.is_set_off {
                     true => &mut own.set_off,
@@ -331,6 +506,9 @@ impl Reads<'_> {
         {
             ended = self.end(going)?;
         }
+        if going.open.is_none() {
+            self.fixed_areas((page, seen), &mut own, limits, cancel, layout)?;
+        }
         let open = going.open.get_or_insert_with(|| Document {
             first: page,
             last: page,
@@ -342,6 +520,61 @@ impl Reads<'_> {
             all.others.append(own.others, label.rule.taken);
         }
         Ok(ended)
+    }
+
+    /// A fixed area applies to the page on which a document starts.
+    fn fixed_areas(
+        &self,
+        (page, seen): (usize, &Seen),
+        own: &mut [OfLabel],
+        limits: &Limits,
+        cancel: &AtomicBool,
+        mut layout: Option<&mut LayoutPage>,
+    ) -> Result<()> {
+        let areas = self
+            .fields
+            .labels
+            .iter()
+            .enumerate()
+            .filter_map(|(at, sought)| match sought.rule.said {
+                Said::Area(edges) => Some((at, sought, edges)),
+                _ => None,
+            });
+        let area = Area::new(&seen.frame, &self.settings.area, self.units);
+        let mut work = Work {
+            most: limits.pdf_tokens().saturating_mul(LOOKS),
+            done: 0,
+            cancel,
+        };
+        let mut held = 0;
+        for (at, sought, edges) in areas {
+            work.add(1 + seen.words.len())?;
+            let bounds = seen.frame.ticks_of(edges, self.units);
+            let selected = lines(&seen.words, |word| {
+                area.has(word) && contains_center(bounds, word)
+            });
+            let texts = Texts::new(selected, &seen.words);
+            let reader = Reader {
+                texts: &texts,
+                known: &Default::default(),
+                frame: &seen.frame,
+                units: self.units,
+                longest: limits.field_bytes,
+                count_more: true,
+                work: &mut work,
+            };
+            let got = reader.read_area(bounds, sought)?;
+            let read = Read::new(got, Vec::new(), true, |bounds| {
+                region(page, &seen.frame, bounds, self.units)
+            });
+            held += read.text_bytes();
+            limit(held <= limits.retained_bytes, "retained bytes")?;
+            if let Some(layout) = layout.as_deref_mut() {
+                read.show(&sought.name, layout)?;
+            }
+            own[at].set_off.add(page as u32 + 1, read, Taken::Only);
+        }
+        Ok(())
     }
 
     /// Whether another document starts on a page with these places of the label that says so.
@@ -438,7 +671,7 @@ impl Reads<'_> {
             Some((_, text, _)) => take.text(text.as_bytes(), Form::Text),
             None => take
                 .missing(None)
-                .map_err(|error| Box::new(error.with_remediation(why_missing(&sought.name, kept)))),
+                .map_err(|error| Box::new(error.with_remediation(why_missing(sought, kept)))),
         }
     }
 
@@ -489,16 +722,20 @@ impl Reads<'_> {
     }
 }
 
-fn why_missing(name: &str, kept: &Kept) -> String {
-    match (kept.found, kept.is_above_text) {
-        (0, _) => format!(
+fn why_missing(sought: &Sought, kept: &Kept) -> String {
+    let name = &sought.name;
+    match (kept.found, kept.is_above_text, &sought.rule.said) {
+        (0, _, Said::Relative(_)) => format!(
+            "No page has all boundary texts of {name}. Check below, above, right_of and left_of with inspect. If some documents do not have it, declare the field nullable."
+        ),
+        (0, _, _) => format!(
             "No page has the label {name}. Write it as the page does, with the same letters, or say how the page writes it with text in labels of the binding. Use inspect to see the labels. If some documents do not have it, declare the field nullable."
         ),
-        (_, true) => format!(
+        (_, true, _) => format!(
             "The label {name} is there, and there is no value where the binding looks for it. Text is below the label: if that is the value, set labels to {{\"{name}\": \"below\"}} in the binding."
         ),
-        (_, false) => format!(
-            "The label {name} is there, and there is no value where the binding looks for it. Say in labels of the binding where the value is, with box if it is far away. If some documents have none, declare the field nullable."
+        (_, false, _) => format!(
+            "The label {name} is there, and there is no value where the binding looks for it. Say in labels of the binding where the value is, with box if it is far away, below/above/right_of/left_of relative to other texts, or area for a fixed rectangle. If some documents have none, declare the field nullable."
         ),
     }
 }
@@ -507,7 +744,6 @@ impl Kept {
     /// Add what later pages have.
     fn append(&mut self, later: Self, taken: Taken) {
         self.found += later.found;
-        self.more_lines += later.more_lines;
         self.without_value += later.without_value;
         self.is_above_text |= later.is_above_text;
         self.empty = self.empty.or(later.empty);
@@ -522,10 +758,16 @@ impl Kept {
         self.other = self.other.or(later.other);
         match (&mut self.value, later.value) {
             (_, None) => {}
-            (own, Some(value)) if own.is_none() || taken == Taken::Last => *own = Some(value),
+            (own, Some(value)) if own.is_none() || taken == Taken::Last => {
+                self.more_lines = later.more_lines;
+                *own = Some(value);
+            }
             (Some((_, own, places)), Some((page, text, more))) if taken == Taken::Only => {
                 match *own == text {
-                    true => places.extend(more),
+                    true => {
+                        self.more_lines += later.more_lines;
+                        places.extend(more);
+                    }
                     false => {
                         self.other.get_or_insert(page);
                     }

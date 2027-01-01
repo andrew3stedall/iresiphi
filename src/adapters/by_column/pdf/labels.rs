@@ -342,3 +342,80 @@ fn placed(
         run: found.run,
     })
 }
+
+/// Every occurrence of any text in `choices` on the page, for bounding a dynamic region.
+/// Matches follow the same word-boundary and multi-line rules as printed labels.
+pub(super) fn find_landmark(
+    texts: &Texts<'_>,
+    choices: &[String],
+    work: &mut Work<'_>,
+) -> Result<Vec<Box4>> {
+    let mut found = Vec::new();
+    for line in 0..texts.lines.len() {
+        for run in &texts.runs[line] {
+            let own = texts.of(line, run.clone());
+            // Skip words already covered by a match earlier in the same run so overlapping
+            // alternatives do not double-count one occurrence.
+            let mut covered_until = 0;
+            for from in 0..own.len() {
+                if from < covered_until {
+                    continue;
+                }
+                work.add(choices.len())?;
+                let mut best: Option<(usize, Spot, Option<Box4>)> = None;
+                for text in choices {
+                    let matched = match literal(&own[from..], text) {
+                        None => None,
+                        Some(Match::Whole(end)) => {
+                            let end = Spot {
+                                word: from + end.word,
+                                ..end
+                            };
+                            let (end, ..) = separated(&own, end);
+                            Some((
+                                line,
+                                Spot {
+                                    word: run.start + end.word,
+                                    ..end
+                                },
+                                None,
+                            ))
+                        }
+                        Some(Match::Part(rest)) if from == 0 => {
+                            on_next_line(texts, (line, run), rest, work)?
+                                .map(|part| (part.line, part.end, part.above))
+                        }
+                        Some(Match::Part(_)) => None,
+                    };
+                    if let Some((end_line, end_spot, above)) = matched {
+                        let reach = (end_line, end_spot);
+                        if best.as_ref().is_none_or(|(best_line, best_spot, _)| {
+                            reach > (*best_line, *best_spot)
+                        }) {
+                            best = Some((end_line, end_spot, above));
+                        }
+                    }
+                }
+                if let Some((end_line, end_spot, above)) = best {
+                    let last = end_spot.word + usize::from(end_spot.byte > 0);
+                    let start = if above.is_some() {
+                        texts.runs[end_line]
+                            .iter()
+                            .find(|r| r.start <= end_spot.word && end_spot.word <= r.end)
+                            .map_or(0, |r| r.start)
+                    } else {
+                        run.start + from
+                    };
+                    let words = start..last.max(start + 1);
+                    let own_bounds = texts.bounds(end_line, &words);
+                    let bounds = above.map_or(own_bounds, |top| union(top, own_bounds));
+                    found.push(bounds);
+                    if above.is_none() {
+                        covered_until = last.saturating_sub(run.start);
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
+}

@@ -314,7 +314,17 @@ export type LabelRule = {
   direction?: LabelDirection;
   /** The nearest and the furthest place of the value from the label, and from where to where across that, in `units`. */
   box?: Box;
-  /** The most lines that the value has. 1 when left out. */
+  /** A fixed rectangle on the first page of the document, in binding units. */
+  area?: Box;
+  /** Start the search area below this text landmark on the page. */
+  below?: string | readonly string[];
+  /** End the search area above this text landmark on the page. */
+  above?: string | readonly string[];
+  /** Start the search area to the right of this text landmark on the page. */
+  rightOf?: string | readonly string[];
+  /** End the search area to the left of this text landmark on the page. */
+  leftOf?: string | readonly string[];
+  /** The most lines the value has. Defaults to all lines for an area or relative bounds, and 1 for a label. */
   lines?: number;
   /** The text before which the value ends. */
   stopAt?: string;
@@ -390,8 +400,9 @@ export function pdf(path: Files, options: PdfOptions): Binding {
 /** The rules of labels with the names that a binding has for their parts. */
 const rules = (labels: Labels) => Object.fromEntries(Object.entries(labels).map(([name, rule]) => {
   if (rule === null || typeof rule !== 'object') return [name, rule];
-  const {stopAt, valueRegex, ...others} = checked(rule, ['direction', 'text', 'regex', 'box', 'lines', 'stopAt', 'valueRegex', 'take']);
-  const all = Object.entries({...others, stop_at: stopAt, value_regex: valueRegex});
+  const {stopAt, valueRegex, rightOf, leftOf, ...others} = checked(rule, [
+    'direction', 'text', 'regex', 'box', 'area', 'below', 'above', 'rightOf', 'leftOf', 'lines', 'stopAt', 'valueRegex', 'take']);
+  const all = Object.entries({...others, right_of: rightOf, left_of: leftOf, stop_at: stopAt, value_regex: valueRegex});
   return [name, Object.fromEntries(all.filter(([, value]) => value !== undefined))];
 }));
 const documentAllowed = ['labels', 'startsAt', 'pages', 'crop', 'withinBbox', 'outsideBbox'];

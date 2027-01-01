@@ -9,7 +9,7 @@ use super::{
     budgets::limit,
     check_cancel,
     cloud_auth::is_cloud_uri_str,
-    contents_pages::{Pages, PdfPages, Proposals, ProposedLabel},
+    contents_pages::{Pages, PdfLayout, PdfPages, Proposals, ProposedLabel},
     contents_table::{KeyColumn, Note, Table, TableContents, finish, rows},
     csv::{CsvRecords, is_left_out, text_of},
     csv_settings::CsvDialect,
@@ -48,6 +48,9 @@ pub struct Contents {
     /// files that are read as documents, and only the first 1,000.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<ProposedLabel>>,
+    /// The bounding boxes of a PDF when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<PdfLayout>,
     pub tables: Vec<TableContents>,
 }
 
@@ -68,6 +71,19 @@ pub fn inspect_with_cancel(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Contents> {
+    inspect_with_layout(binding, key, policy, cancel, false)
+}
+
+/// Inspect a binding and optionally include the bounding boxes on its selected PDF pages.
+pub fn inspect_with_layout(
+    binding: &Binding,
+    key: &[String],
+    policy: &Policy,
+    cancel: &AtomicBool,
+    layout: bool,
+) -> Result<Contents> {
+    #[cfg(not(feature = "pdf"))]
+    let _ = layout;
     let expanded = super::cloud_store::expand_binding(binding, policy, cancel)?;
     let binding = &expanded;
     check_settings(binding)?;
@@ -92,6 +108,16 @@ pub fn inspect_with_cancel(
         start: String::new(),
         pages: Pages::default(),
         labels: None,
+        #[cfg(feature = "pdf")]
+        layout: if layout && binding.adapter == Adapter::Pdf {
+            let units = super::pdf_settings::pdf_settings(binding)?.units;
+            Some(PdfLayout {
+                units: units.as_str(),
+                pages: Vec::new(),
+            })
+        } else {
+            None
+        },
     };
     if binding.adapter == Adapter::Postgres {
         inspection.file = 1;
@@ -106,6 +132,7 @@ pub fn inspect_with_cancel(
             files: 1,
             pages: None,
             labels: None,
+            layout: None,
             tables,
         });
     }
@@ -137,12 +164,7 @@ pub fn inspect_with_cancel(
     inspection.missing_arrays();
     if binding.adapter == Adapter::Pdf && inspection.tables.is_empty() {
         let at = inspection.table(Vec::new(), TableContents::default())?;
-        inspection.tables[at].note(Note {
-            code: "NO_TABLE",
-            message: "there is no table in what is read that is divided as the binding says".into(),
-            remediation: "With the strategy lines, a table needs both level and upright lines between its cells. Set vertical_strategy and horizontal_strategy to text for one that has only space between them.".into(),
-            places: Vec::new(),
-        });
+        inspection.tables[at].note(no_pdf_table());
     }
     let pages = (binding.adapter == Adapter::Pdf).then(|| {
         let (pages, notes) = std::mem::take(&mut inspection.pages).finish();
@@ -164,8 +186,31 @@ pub fn inspect_with_cancel(
         files,
         pages,
         labels,
+        #[cfg(feature = "pdf")]
+        layout: inspection.layout,
+        #[cfg(not(feature = "pdf"))]
+        layout: None,
         tables,
     })
+}
+
+fn no_pdf_table() -> Note {
+    Note {
+            code: "NO_TABLE",
+            message: "there is no table in what is read that is divided as the binding says".into(),
+            remediation: "With the strategy lines, a table needs both level and upright lines between its cells. Set vertical_strategy and horizontal_strategy to text for one that has only space between them.".into(),
+            places: Vec::new(),
+    }
+}
+
+#[cfg(feature = "pdf")]
+fn document_refused(error: Error) -> Note {
+    Note {
+        code: "DOCUMENT_REFUSED",
+        message: format!("{}. A run refuses it", error.message),
+        remediation: error.remediation.unwrap_or_default(),
+        places: Vec::new(),
+    }
 }
 
 /// The error for a key that no table has.
@@ -267,6 +312,7 @@ fn snowflake_contents(
         files: 1,
         pages: None,
         labels: None,
+        layout: None,
         tables,
     })
 }
@@ -290,6 +336,8 @@ struct Inspection<'a> {
     start: String,
     pages: Pages,
     labels: Option<Proposals>,
+    #[cfg(feature = "pdf")]
+    layout: Option<PdfLayout>,
 }
 
 impl Inspection<'_> {
@@ -394,11 +442,13 @@ impl Inspection<'_> {
         let most = limits.anchor_rows.max(limits.component_rows);
         let most = most.max(limits.lookup_rows);
         let bytes = bytes::Bytes::from(Arc::unwrap_or_clone(bytes));
-        let (table, pages) = (&mut self.tables[at], &mut self.pages);
+        let (table, pages, layout) = (&mut self.tables[at], &mut self.pages, &mut self.layout);
+        let has_values = self.policy.diagnostic_values;
         let (file, start) = (self.file, &self.start);
         super::by_column::look_at_pdf(bytes, file - 1, &settings, limits, self.cancel, |page| {
             let group = page.group();
             let number = group.first;
+            page.layout(layout.as_mut(), has_values, limits, self.cancel)?;
             pages.add(group, &|| format!("{start}page:{number}"));
             page.records(&columns, |record, values| {
                 limit(table.found.rows < most, "source row count")?;
@@ -440,16 +490,7 @@ impl Inspection<'_> {
                 None => return Ok(()),
                 Some(Ok(document)) => document,
                 Some(Err(error)) => {
-                    let error: Error = error;
-                    inspection.note(
-                        at,
-                        Note {
-                            code: "DOCUMENT_REFUSED",
-                            message: format!("{}. A run refuses it", error.message),
-                            remediation: error.remediation.unwrap_or_default(),
-                            places: Vec::new(),
-                        },
-                    );
+                    inspection.note(at, document_refused(error));
                     return Ok(());
                 }
             };
@@ -472,12 +513,9 @@ impl Inspection<'_> {
                 return Ok(());
             }
             let proposals = self.labels.get_or_insert_default();
-            // A page that has too many texts for this can still be read.
-            match page.propose(has_values, proposals, limits, cancel) {
-                Err(error) if error.code == "RESOURCE_LIMIT" => proposals.leave_out(),
-                proposed => proposed?,
-            }
-            let seen = documents.page(&page)?;
+            let mut layout = page.layout(self.layout.as_mut(), has_values, limits, cancel)?;
+            page.propose(has_values, proposals, limits, cancel, layout.as_deref_mut())?;
+            let seen = documents.page(&page, layout)?;
             add(self, seen)
         })?;
         self.labels.get_or_insert_default();
@@ -503,11 +541,34 @@ impl Inspection<'_> {
         let (file, start) = (self.file, self.start.clone());
         let own: Vec<_> = settings.mode.columns().map(|(name, _)| name).collect();
         let mut unlisted = 0;
+        let mut refused = None;
+        let mut report_layout = self.layout.take();
+        let mut label_layout = report_layout
+            .as_ref()
+            .filter(|_| settings.documents.is_some())
+            .map(|_| super::by_column::DocumentsSeen::new(settings, file - 1, limits, cancel));
         super::by_column::look_at_pdf(bytes, file - 1, settings, limits, cancel, |page| {
             let group = page.group();
             let number = group.first;
             self.pages.add(group, &|| format!("{start}page:{number}"));
+            let mut layout = page.layout(
+                report_layout.as_mut(),
+                policy.diagnostic_values,
+                limits,
+                cancel,
+            )?;
+            if let (Some(labels), Some(layout)) = (&mut label_layout, layout.as_deref_mut()) {
+                if let Some(Err(error)) = labels.page(&page, Some(layout))? {
+                    refused = Some(error);
+                }
+                if labels.starts_another(&page) {
+                    page.start_document();
+                }
+            }
             page.tables(limits, cancel, |seen| {
+                if let Some(layout) = layout.as_deref_mut() {
+                    seen.layout(layout, policy.diagnostic_values, cancel)?;
+                }
                 let names = seen.names();
                 let level: Vec<_> = names
                     .iter()
@@ -576,6 +637,23 @@ impl Inspection<'_> {
                 Ok(())
             })
         })?;
+        self.layout = report_layout;
+        if let Some(labels) = &mut label_layout
+            && let Some(Err(error)) = labels.end()?
+        {
+            refused = Some(error);
+        }
+        if let Some(error) = refused {
+            let at = if self.tables.is_empty() {
+                // Keep the normal no-table report so both reasons are visible.
+                let at = self.table(Vec::new(), TableContents::default())?;
+                self.note(at, no_pdf_table());
+                at
+            } else {
+                0
+            };
+            self.note(at, document_refused(error));
+        }
         if unlisted > 0 {
             self.note(0, Note {
                 code: "TABLES_NOT_LISTED",
@@ -586,7 +664,7 @@ impl Inspection<'_> {
         }
         use super::label_settings::{LABELS, STARTS_AT};
         let has = |key: &str| self.binding.settings.contains_key(key);
-        if !self.tables.is_empty() && (has(LABELS) || has(STARTS_AT)) {
+        if !self.tables.is_empty() && self.layout.is_none() && (has(LABELS) || has(STARTS_AT)) {
             self.note(0, Note {
                 code: "LABELS_NOT_SHOWN",
                 message: "the labels that the binding names are not looked at here".into(),

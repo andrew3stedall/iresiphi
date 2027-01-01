@@ -217,6 +217,11 @@ impl Frame {
         Rect::new(0.0, 0.0, width, height)
     }
 
+    /// The visible width and height in ticks.
+    pub(super) fn sides(&self) -> [i64; 2] {
+        self.sides
+    }
+
     /// The edges of a box that a binding gives in `units`, in the places that are kept.
     pub(super) fn ticks_of(&self, edges: [Length; 4], units: PageUnits) -> [i64; 4] {
         let [width, height] = self.sides;

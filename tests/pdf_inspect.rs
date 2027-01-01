@@ -415,3 +415,39 @@ fn what_stops_a_run_stops_this_too() {
     let error = error.unwrap_err();
     assert_eq!((&*error.code, error.phase), ("CANCELLED", Phase::Source));
 }
+
+#[test]
+fn layout_contains_all_text_geometry_with_text_only_when_allowed() {
+    let case = Case::new(&page(&at(72, 100, "Hello world")));
+    let binding = &case.bindings["words"];
+    let inspect_layout = |policy| {
+        json!(
+            iresiphi::inspect_with_layout(binding, &[], policy, &AtomicBool::new(false), true)
+                .unwrap()
+        )
+    };
+    assert!(look(&case, &[]).get("layout").is_none());
+
+    let found = inspect_layout(&case.policy);
+    let layout = &found["layout"];
+    let page = &layout["pages"][0];
+    assert_eq!(layout["units"], "points");
+    assert_eq!(page["file"], 1);
+    assert_eq!(page["page"], 1);
+    let boxes = page["boxes"].as_array().unwrap();
+    let kinds: Vec<_> = boxes
+        .iter()
+        .map(|own| own["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["word", "word", "line", "block"]);
+    assert_eq!(boxes[0]["bbox"][0], "72.00");
+    assert!(boxes.iter().all(|own| own.get("text").is_none()));
+
+    let policy = Policy {
+        diagnostic_values: true,
+        ..case.policy.clone()
+    };
+    let found = inspect_layout(&policy);
+    let words = found["layout"]["pages"][0]["boxes"].as_array().unwrap();
+    assert_eq!(words[1]["text"], "world");
+}

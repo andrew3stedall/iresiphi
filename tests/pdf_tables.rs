@@ -780,6 +780,60 @@ fn inspect_says_which_tables_there_are() {
     );
     assert_eq!(first["key"]["unique"], true);
     assert_eq!(found["tables"][1]["drawn"][0]["table"], 2);
+    let case = Tables::new(&bytes, &[]);
+    let layout = iresiphi::inspect_with_layout(
+        &case.binding,
+        &[],
+        &case.policy,
+        &std::sync::atomic::AtomicBool::new(false),
+        true,
+    )
+    .unwrap()
+    .layout
+    .unwrap();
+    let boxes = json!(layout.pages[0].boxes);
+    let boxes = boxes.as_array().unwrap();
+    assert_eq!(boxes.iter().filter(|own| own["kind"] == "cell").count(), 9);
+    let columns: Vec<_> = boxes.iter().filter(|own| own["kind"] == "column").collect();
+    assert_eq!(columns.len(), 3);
+    assert_eq!(columns[0]["name"], "Item");
+    assert_eq!(columns[0]["table"], 1);
+    assert_eq!(columns[0]["column"], 1);
+    assert_eq!(columns[2]["name"], "Amount");
+    assert_eq!(columns[2]["column"], 3);
+    let first_cell = boxes.iter().find(|own| own["kind"] == "cell").unwrap();
+    assert_eq!(first_cell["table"], 1);
+    assert_eq!(first_cell["column"], 1);
+    assert_eq!(first_cell["row"], 1);
+    assert_eq!(first_cell["name"], "Item");
+    // Without diagnostic_values, cell text is not exposed.
+    assert!(first_cell.get("text").is_none());
+    let mut with_values = case.policy.clone();
+    with_values.diagnostic_values = true;
+    let layout_values = iresiphi::inspect_with_layout(
+        &case.binding,
+        &[],
+        &with_values,
+        &std::sync::atomic::AtomicBool::new(false),
+        true,
+    )
+    .unwrap()
+    .layout
+    .unwrap();
+    let value_boxes = json!(layout_values.pages[0].boxes);
+    let value_cell = value_boxes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|own| own["kind"] == "cell" && own["row"] == 2 && own["column"] == 1)
+        .unwrap();
+    assert_eq!(value_cell["text"], "Hex bolt");
+    assert!(
+        boxes
+            .iter()
+            .any(|own| own["kind"] == "table" && own["bbox"] == first["drawn"][0]["bbox"])
+    );
+
     let notes = |case: Tables| -> Vec<String> {
         let found = json!(case.inspect(&[]));
         let notes = found["tables"][0]["notes"].as_array().unwrap().clone();

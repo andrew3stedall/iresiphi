@@ -144,10 +144,24 @@ export interface ProposedLabel {
   /** What is beside it and below it, where the policy sets `diagnostic_values`. */
   right?: string; below?: string;
 }
+export interface PdfLayoutBox {
+  kind: 'word' | 'line' | 'block' | 'table' | 'column' | 'cell' | 'label' | 'proposed_label' | 'search' | 'value';
+  bbox: [string, string, string, string];
+  name?: string;
+  text?: string;
+  table?: bigint;
+  column?: bigint;
+  row?: bigint;
+}
+export interface PdfLayout {
+  units: 'points' | 'normalized';
+  pages: Array<{file: number; page: number; width_pt: string; height_pt: string; boxes: PdfLayoutBox[]}>;
+}
 export interface Contents {
   adapter: Binding['adapter']; files: bigint;
   /** Only for PDF files. */
   pages?: PdfPages;
+  layout?: PdfLayout;
   /** Only for PDF files that are read as documents, and only the first 1,000. */
   labels?: ProposedLabel[];
   tables: TableContents[];
@@ -159,7 +173,7 @@ export interface Contents {
  * column, and none is chosen for you. The report has no values of the file, unless
  * `policy` sets `diagnostic_values`.
  */
-export function inspect(file: Binding | Unnamed, settings?: {key?: string | readonly string[]; policy?: Policy}): Promise<Contents>;
+export function inspect(file: Binding | Unnamed, settings?: {key?: string | readonly string[]; policy?: Policy; layout?: boolean}): Promise<Contents>;
 /** Open a saved `.iresiphi` file. */
 export function load(path: string): Recipe;
 export interface RunSettings {

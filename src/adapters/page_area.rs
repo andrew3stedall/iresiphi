@@ -104,7 +104,7 @@ fn pages(value: &Json) -> Result<Vec<PageRange>> {
     }
 }
 
-fn corners(key: &str, value: &Json, units: PageUnits) -> Result<[Length; 4]> {
+pub(super) fn corners(key: &str, value: &Json, units: PageUnits) -> Result<[Length; 4]> {
     let most = furthest(units);
     let edges = value
         .as_array()

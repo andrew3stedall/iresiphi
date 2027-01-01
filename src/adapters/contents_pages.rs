@@ -251,3 +251,122 @@ impl Pages {
         (self.found, notes)
     }
 }
+
+names! {
+    /// A layer in the PDF inspection layout.
+    pub enum BoxKind {
+        Word = "word",
+        Line = "line",
+        Block = "block",
+        Table = "table",
+        Column = "column",
+        Cell = "cell",
+        Label = "label",
+        ProposedLabel = "proposed_label",
+        Search = "search",
+        Value = "value",
+    }
+}
+
+/// A box on the visible page, in the units of the binding.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LayoutBox {
+    pub kind: BoxKind,
+    pub bbox: [String; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
+}
+
+/// The boxes of one inspected page, including pages with no readable text.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LayoutPage {
+    pub file: usize,
+    pub page: usize,
+    pub width_pt: String,
+    pub height_pt: String,
+    pub boxes: Vec<LayoutBox>,
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+    remaining: usize,
+}
+
+/// Box geometry for the selected pages of a PDF binding.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PdfLayout {
+    pub units: &'static str,
+    pub pages: Vec<LayoutPage>,
+}
+
+#[cfg(feature = "pdf")]
+impl PdfLayout {
+    pub(super) fn page(
+        &mut self,
+        group: PageGroup,
+        budget: usize,
+    ) -> crate::model::Result<&mut LayoutPage> {
+        let remaining = self.pages.last().map_or(budget, |page| page.remaining);
+        let cost =
+            2 * std::mem::size_of::<LayoutPage>() + group.width_pt.len() + group.height_pt.len();
+        super::budgets::limit(cost <= remaining, "PDF layout retained bytes")?;
+        self.pages.push(LayoutPage {
+            file: group.file,
+            page: group.first,
+            width_pt: group.width_pt,
+            height_pt: group.height_pt,
+            boxes: Vec::new(),
+            remaining: remaining - cost,
+        });
+        Ok(self.pages.last_mut().expect("a page was added"))
+    }
+}
+
+#[cfg(feature = "pdf")]
+impl LayoutPage {
+    pub(super) fn add(
+        &mut self,
+        kind: BoxKind,
+        place: crate::columns::Region,
+        name: Option<&str>,
+        text: Option<&str>,
+    ) -> crate::model::Result<()> {
+        self.add_with_table(kind, place, name, text, None, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_with_table(
+        &mut self,
+        kind: BoxKind,
+        place: crate::columns::Region,
+        name: Option<&str>,
+        text: Option<&str>,
+        table: Option<usize>,
+        column: Option<usize>,
+        row: Option<usize>,
+    ) -> crate::model::Result<()> {
+        let bbox = [0, 1, 2, 3].map(|edge| place.edge_text(edge));
+        let cost = 2 * std::mem::size_of::<LayoutBox>()
+            + bbox.iter().map(String::len).sum::<usize>()
+            + name.map_or(0, str::len)
+            + text.map_or(0, str::len);
+        super::budgets::limit(cost <= self.remaining, "PDF layout retained bytes")?;
+        self.remaining -= cost;
+        self.boxes.push(LayoutBox {
+            kind,
+            bbox,
+            name: name.map(str::to_owned),
+            text: text.map(str::to_owned),
+            table,
+            column,
+            row,
+        });
+        Ok(())
+    }
+}

@@ -129,7 +129,7 @@ cleanup_staging = _native.cleanup_staging
 from_tagged = _native.from_tagged
 
 
-def inspect(file, *, key=(), policy=None):
+def inspect(file, *, key=(), policy=None, layout=False):
     """What ``file`` holds, for writing a recipe that reads it::
 
         found = rsp.inspect(rsp.csv("lines.csv"), key=["invoice", "line"])
@@ -145,9 +145,12 @@ def inspect(file, *, key=(), policy=None):
     Of PDF files it also says what the ``pages`` are: how large, and whether each has text that
     can be read or only images, as a scan has. With ``mode="document"`` it proposes ``labels``.
 
+    Set ``layout=True`` to include a PDF's bounding boxes. Pass the report to
+    ``iresiphi.pdf_layout.html`` to view the boxes and draw extraction areas.
+
     The report has no values of the file, unless ``policy`` sets ``diagnostic_values``.
     Each column then has ``samples``."""
-    return _native.inspect(file, build._list(key), policy)
+    return _native.inspect(file, build._list(key), policy, layout)
 
 
 def load(path):

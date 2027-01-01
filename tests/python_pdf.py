@@ -305,6 +305,44 @@ class Pdf(unittest.TestCase):
             self.assertEqual(run(words(), limits={limit: 100_000}).manifest['limits'][limit], 100_000)
         self.assertNotIn('pdf_pages', run(words()).manifest['limits'])
 
+    def test_relative_bounds_and_layout_viewer(self):
+        from iresiphi.pdf_layout import html
+
+        binding = rsp.pdf(
+            DOCUMENTS,
+            mode='document',
+            ocr='never',
+            labels={
+                'Buyer': {
+                    'below': ('Bill to',),
+                    'above': 'Total due',
+                    'left_of': 'Invoice number',
+                },
+                'Fallback': {'area': (Decimal('40.00'), 90, 200, 160)},
+            },
+        )
+        self.assertEqual(
+            binding['settings']['labels']['Buyer'],
+            {'below': ['Bill to'], 'above': 'Total due', 'left_of': 'Invoice number'},
+        )
+        self.assertEqual(
+            binding['settings']['labels']['Fallback'],
+            {'area': ['40.00', 90, 200, 160]},
+        )
+
+        # Inspecting a table with layout=True exposes table columns and renders viewer HTML.
+        table_binding = rsp.pdf(TABLES, mode='table', ocr='never', header_rows=2)
+        found = rsp.inspect(table_binding, layout=True, policy=rsp.policy(diagnostic_values=True))
+        boxes = found['layout']['pages'][0]['boxes']
+        columns = [b for b in boxes if b['kind'] == 'column']
+        self.assertGreaterEqual(len(columns), 3)
+        self.assertEqual(columns[0]['column'], 1)
+        self.assertTrue(any(b['kind'] == 'cell' and 'text' in b for b in boxes))
+        viewer_html = html(found)
+        self.assertIn('Join into group', viewer_html)
+        self.assertIn('Auto-suggest landmarks', viewer_html)
+        self.assertIn('Table columns', viewer_html)
+
 
 if __name__ == '__main__':
     unittest.main()
