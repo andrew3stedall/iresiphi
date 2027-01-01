@@ -15,6 +15,10 @@ export type Policy = PolicyOptions & (
 export interface PolicyOptions {allowed_read_uris?: string[]; allowed_output_uris?: string[]; allowed_database_targets?: string[]; limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full' | 'full_compact'}
 export interface Diagnostic extends RecordData {
   code: string; phase: string; message: string; severity: string;
+  context: string | null; subject: string | null; check: string | null;
+  affected_outputs: string[]; affected_count: bigint | null; count_status: 'exact' | 'unknown';
+  samples: {source: string; binding: string; fingerprint: string; location: string}[];
+  samples_truncated: boolean; values: unknown[] | null;
   /** How to correct the problem. */
   remediation: string | null;
   /** How to accept the problem instead, if there is a way. It corrects nothing, so whoever reviews the recipe or policy should see it. */
@@ -25,7 +29,13 @@ export interface Diagnostic extends RecordData {
 /** `message` says what went wrong, where, and how to fix it, for every fault found. `record` has each part by itself. */
 export class IresiphiError extends Error {
   readonly others: readonly Diagnostic[];
-  readonly code: string; readonly phase: string; readonly record: Diagnostic;
+  readonly code: string; readonly phase: string; readonly severity: string;
+  readonly context: string | null; readonly subject: string | null; readonly check: string | null;
+  readonly remediation: string | null; readonly loosens: string | null;
+  readonly affected_outputs: string[]; readonly affected_count: bigint | null;
+  readonly count_status: 'exact' | 'unknown'; readonly samples: Diagnostic['samples'];
+  readonly samples_truncated: boolean; readonly values: unknown[] | null;
+  readonly record: Diagnostic & {others: Diagnostic[]; report_id: string | null};
   readonly report?: Run; readonly report_id: string | null;
 }
 export class Recipe {
@@ -78,10 +88,10 @@ export class Run {
 }
 /** A workbook whose sheet, or a database whose table, is not named. Only `inspect` takes one. */
 export type Unnamed = {path: string | readonly string[]; adapter: 'xlsx' | 'sqlite'; settings: {sheet?: undefined; range?: undefined; table?: undefined; [name: string]: Data | undefined}};
-export type StoredAs = 'text' | 'number' | 'boolean' | 'date' | 'real' | 'blob' | 'error' | 'formula_without_result' | 'other';
+export type StoredAs = 'text' | 'number' | 'boolean' | 'date' | 'timestamp' | 'real' | 'blob' | 'error' | 'formula_without_result' | 'other';
 /** A type that reads a column, with the settings its file then needs, each as it is written for one field. */
 export interface Reading {
-  type: 'boolean' | 'date' | 'int64' | 'decimal' | 'string';
+  type: 'boolean' | 'date' | 'timestamp' | 'int64' | 'decimal' | 'string';
   date_format?: string; number_format?: {thousands?: ',' | '.' | ' ' | "'"; decimal?: '.' | ','; symbol?: string; negative?: 'minus' | 'brackets' | 'trailing_minus'};
   excel_dates?: true; decimal_quantization?: {scale: bigint; rounding: 'half_even'};
 }

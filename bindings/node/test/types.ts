@@ -107,3 +107,15 @@ void example; void error;
 // @ts-expect-error numbers are excluded from scalar results
 const rounded: Scalar = 9223372036854775807;
 void rounded;
+
+// A consumer can read the diagnostic without casts, including each further fault.
+function diagnosticFields(error: import('..').IresiphiError) {
+  const {code, phase, severity, context, subject, check, remediation, loosens,
+    affected_outputs, affected_count, count_status, samples, samples_truncated, values} = error;
+  const record: import('..').Diagnostic = {code, phase, severity, context, subject, check, remediation,
+    message: error.record.message, loosens, affected_outputs, affected_count, count_status, samples,
+    samples_truncated, values, others: error.record.others};
+  const stored: import('..').StoredAs = 'timestamp';
+  const reading: import('..').Reading['type'] = stored;
+  return [record, reading, error.report, error.report_id, error.record.report_id, error.others];
+}
