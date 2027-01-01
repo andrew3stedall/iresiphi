@@ -7,7 +7,9 @@
 > into format-agnostic recipes, with bounding boxes exposed both as projected data
 > columns and inside per-line audit evidence. Grounded in Iresiphi's vocabulary
 > ([CONTEXT.md](../../CONTEXT.md)) and runtime architecture
-> ([Code map](../code-map.md)).
+> ([Code map](../code-map.md)). For the empirical feasibility measurements, runtime
+> and model selection, and go/no-go decision (#459), see
+> [pdf-ocr-spike.md](pdf-ocr-spike.md).
 
 Iresiphi separates a **source** (the format-agnostic dataset a recipe declares) from
 its **source binding** (the concrete file, adapter, and settings used for a run) and
